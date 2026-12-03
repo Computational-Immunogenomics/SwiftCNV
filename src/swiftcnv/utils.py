@@ -35,42 +35,35 @@ immune_gene_pattern = r'^(HLA-|IGH|IGK|IGL)'
 
 
 def create_cell_annotation(adata, cell_type_key, sample_key, reference_cells: list, sample_type_key = None, outdir = None, filename = None):
+	if cell_type_key not in adata.obs.columns:
+		raise KeyError(f'"{cell_type_key}" not found in adata.obs columns.')
+	if sample_key not in adata.obs.columns:
+		raise KeyError(f'"{sample_key}" not found in adata.obs columns.')
+	if sample_type_key is not None:
+		if sample_type_key not in adata.obs.columns:
+			raise KeyError(f'"{sample_type_key}" not found in adata.obs columns.')
 
-    if cell_type_key not in adata.obs.columns:
-        raise KeyError(f"'{cell_type_key}' not found in adata.obs columns.")
+	not_in_adata = [cell_type for cell_type in reference_cells if cell_type not in adata.obs[cell_type_key].unique().tolist()]
 
-    if sample_key not in adata.obs.columns:
-        raise KeyError(f"'{sample_key}' not found in adata.obs columns.")
+	if not_in_adata:
+		print(f'Warning: some are reference cell types are not in adata {not_in_adata}')
 
-    if sample_type_key is not None:
-        if sample_type_key not in adata.obs.columns:
-            raise KeyError(f"'{sample_type_key}' not found in adata.obs columns.")
+	# Reference cells are set as normal
+	adata.obs['reference'] = adata.obs[cell_type_key].isin(reference_cells)
 
-    not_in_adata = [cell_type for cell_type in reference_cells if cell_type not in adata.obs[cell_type_key].unique().tolist()]
+	if sample_type_key:
+		adata.obs[sample_type_key] = adata.obs[sample_type_key].astype(str).str.lower()
+		# Set all the cells from normal samples as reference
+		normal_cells = adata.obs[adata.obs[sample_type_key] == 'normal'].index.tolist()
+		adata.obs.loc[normal_cells, 'reference'] = True
 
-    if not_in_adata:
-        print(f'Warning: some are reference cell types are not in adata {not_in_adata}')
+	annotation = pd.DataFrame({
+		'cell_name': adata.obs.index.values,
+		'reference': adata.obs['reference'].values,
+		'sample': adata.obs[sample_key].values
+	})
 
-    # Reference cells are set as normal
-    adata.obs['reference'] = adata.obs[cell_type_key].isin(reference_cells)
-
-    if sample_type_key:
-
-        adata.obs[sample_type_key] = adata.obs[sample_type_key].astype(str).str.lower()
-
-        # Set all the cells from normal samples as reference
-        normal_cells = adata.obs[adata.obs[sample_type_key] == 'normal'].index.tolist()
-
-        adata.obs.loc[normal_cells, 'reference'] = True
-
-
-    annotation = pd.DataFrame({
-        'cell_name': adata.obs.index.values,
-        'reference': adata.obs['reference'].values,
-        'sample': adata.obs[sample_key].values
-    })
-    
-    return annotation
+	return annotation
 
 
 def get_cell_order(df, counts, cell_names, column='reference', vals=None, sample_col=None, sep='\t'):
@@ -241,7 +234,7 @@ def load_chr_arms(arms_path=None):
 		Path to TSV file to read. 
 		default is swiftcnv's built-in chr_arms.tsv file (human: hg38) 
 		Mandatory columns: ['chr', 'arm', 'start', 'end']
-	
+
 	Returns
 	-------
 	pandas.DataFrame
@@ -280,18 +273,17 @@ def chr_sort_key(region):
 
 
 def sort_chrom_arms(arms):
-	"""
-	Helper function to sort chromosome arms numerically (1-22, X, Y)
+	'''Helper function to sort chromosome arms numerically (1-22, X, Y)
 	and then by arm (p before q).
-	"""
+	'''
 	def parse_arm(arm):
 		# Match the numeric/letter part and the 'p' or 'q' part
 		match = re.match(r'^([0-9]+|[XYxy])([pq]?)$', str(arm))
 		if not match:
 			return (999, arm) # Fallback for unexpected formats
-		
+
 		chrom, arm_type = match.groups()
-		
+
 		# Map chromosomes to integers for proper sorting
 		if chrom.upper() == 'X':
 			chrom_val = 23
@@ -299,12 +291,12 @@ def sort_chrom_arms(arms):
 			chrom_val = 24
 		else:
 			chrom_val = int(chrom)
-			
+
 		# Ensure 'p' comes before 'q'
 		arm_val = 0 if arm_type == 'p' else 1 if arm_type == 'q' else 2
-		
+
 		return (chrom_val, arm_val)
-		
+
 	return sorted(arms, key=parse_arm)
 
 
@@ -588,7 +580,7 @@ def get_cancer_type_correlation(mat, arms, groups=None, sample_type=None):
 	mat_by_arm = np.empty((mat.shape[0], len(arms_unique)))
 	for a, arm in enumerate(sorted(arms_unique, key=chr_sort_key)):
 		mat_by_arm[:, a] = mat[:, arms == arm].mean(axis=1)
-	
+
 	if groups is None:
 		mat_mean = mat_by_arm.mean(axis=0)
 		res = [spearmanr(row, mat_mean) for row in hmf_gains.to_numpy()]
@@ -622,7 +614,7 @@ def _cluster_worker(mat, idx):
 	n = len(idx)
 	if n == 1:
 		return [idx[0]], None, n
-	
+
 	n_components = min(mat.shape[0], 20)
 
 	X = PCA(n_components=n_components, random_state=42).fit_transform(mat)
@@ -1119,7 +1111,7 @@ def plot_cnv_summary(adata, by, obsm_key='cnv_mat_arms', mode='mean',
 		os.makedirs(os.path.dirname(output_file) or '.', exist_ok=True)
 		fig.savefig(output_file, dpi=300, bbox_inches='tight')
 		plt.close(fig)
-	
+
 
 def plot_cnv_from_adata(adata, obsm_key='cnv_mat', var_key='chr_arm', **kwargs):
 	'''Helper for calling :func:`plot_cnv` from an adata object.
@@ -1156,60 +1148,60 @@ def plot_cnv_from_adata(adata, obsm_key='cnv_mat', var_key='chr_arm', **kwargs):
 	plot_cnv(mat, ref_cells, regions, **kwargs)
 
 
-def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv_key="cnv_mat_arms", 
-	split_by="malignant_classif", continuous_var="malignant_score",
-	highlight_arms=None, cluster_cells=True, figsize=(20, 12), 
-	cmap="RdBu_r", score_cmap="Reds", sample_name=None, vmin=None, vmax=None, vcenter=0, threads=2,
-	save_pdf=None): 
+def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv_key='cnv_mat_arms', 
+					   split_by='malignant_classif', continuous_var='malignant_score',
+					   highlight_arms=None, cluster_cells=True, figsize=(20, 12), 
+					   cmap='RdBu_r', score_cmap='Reds', sample_name=None, vmin=None, vmax=None,
+					   vcenter=0, threads=2, save_pdf=None): 
 
 	'''Plot the classification results alongside the CNV heatmap for each sample with cell type annotations.
 
-    Parameters
-    ----------
-    adata : anndata.AnnData
-        Input AnnData object.
-    cell_type_key : str, default 'cell_type'
-        Key of the obs layer where cell annotations are stored.
-    group_key : str, default 'sample'
-        Key of the obs layer used to group and generate each individual heatmap.
-    cnv_key : str, default 'cnv_mat_arms'
-        Key of ``adata.obsm`` with the matrix to plot.
-    split_by : str, default 'malignant_classif'
-        Key of the obs layer used to divide each heatmap.
-    continuous_var : str, default 'malignant_score'
-        Key of the obs layer saving continuous scores that will be displayed as right colorbars in the heatmap.
-    highlight_arms : dict, default None
-        Dictionary with the sample names as keys and the hotspot chromosome arms to highlight as values.
-    cluster_cells : bool, default True
-        Whether to cluster cells or not.
-    figsize : tuple, default (20, 12)
-        Tuple defining the width and height of the matplotlib figure.
-    cmap : str or Colormap, default 'RdBu_r'
-        Colormap used for the main CNV heatmap.
-    score_cmap : str or Colormap, default 'Reds'
-        Colormap used to plot continuous variables.
-    sample_name : str or list, default None
-        Name of the sample(s) to plot. If None, all the samples will be displayed.
-    vmin : float, optional
-        Minimum data value that corresponds to the colormap's lower limit.
-    vmax : float, optional
-        Maximum data value that corresponds to the colormap's upper limit.
-    vcenter : float, default 0
-        The center value for the continuous colormap.
-    threads : int, default 2
-        Number of threads to use when clustering cells.
-    save_pdf : str, optional
-        Output filename to save the plot as a PDF.
+	Parameters
+	----------
+	adata : anndata.AnnData
+	    Input AnnData object.
+	cell_type_key : str, default 'cell_type'
+	    Key of the obs layer where cell annotations are stored.
+	group_key : str, default 'sample'
+	    Key of the obs layer used to group and generate each individual heatmap.
+	cnv_key : str, default 'cnv_mat_arms'
+	    Key of ``adata.obsm`` with the matrix to plot.
+	split_by : str, default 'malignant_classif'
+	    Key of the obs layer used to divide each heatmap.
+	continuous_var : str, default 'malignant_score'
+	    Key of the obs layer saving continuous scores that will be displayed as right colorbars in the heatmap.
+	highlight_arms : dict, default None
+	    Dictionary with the sample names as keys and the hotspot chromosome arms to highlight as values.
+	cluster_cells : bool, default True
+	    Whether to cluster cells or not.
+	figsize : tuple, default (20, 12)
+	    Tuple defining the width and height of the matplotlib figure.
+	cmap : str or Colormap, default 'RdBu_r'
+	    Colormap used for the main CNV heatmap.
+	score_cmap : str or Colormap, default 'Reds'
+	    Colormap used to plot continuous variables.
+	sample_name : str or list, default None
+	    Name of the sample(s) to plot. If None, all the samples will be displayed.
+	vmin : float, optional
+	    Minimum data value that corresponds to the colormap's lower limit.
+	vmax : float, optional
+	    Maximum data value that corresponds to the colormap's upper limit.
+	vcenter : float, default 0
+	    The center value for the continuous colormap.
+	threads : int, default 2
+	    Number of threads to use when clustering cells.
+	save_pdf : str, optional
+	    Output filename to save the plot as a PDF.
 
-    Returns
-    -------
-    None
-        Returns None after displaying the plot or saving to ``save_pdf``.
-    '''
+	Returns
+	-------
+	None
+	    Returns None after displaying the plot or saving to ``save_pdf``.
+	'''
 
 
 	color_vars = ['malignant_score', cell_type_key, 'CNV_classif', 'knn_classif', 'malignant_classif']
-		
+
 	legend_titles = {cell_type_key: 'Cell type', 'knn_classif': 'KNN classif.', 'CNV_classif': 'CNV classif.', 'CNV_values': 'CNV values', 'malignant_score': 'Malignant score', 'malignant_classif': 'Malignant classif.' }
 
 	if highlight_arms is None:
@@ -1223,7 +1215,7 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 		samples = [sample_name] if isinstance(sample_name, str) else list(sample_name)
 	else:
 		samples = adata.obs[group_key].unique()
-	
+
 	# Custom color mappings for categorical variables
 	my_colors = {
 		'Malignant-high confidence': '#cd5555',
@@ -1232,15 +1224,15 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 		'Unknown': '#b3b3b3'
 	}
 	knn_colors = {'Normal': '#b2dfee', 'Malignant': '#cd5555'}
-		
+
 	# Initialize PDF object if saving
 	pdf = PdfPages(save_pdf) if save_pdf else None 
-	
+
 	for sample in samples:
-		
+
 		# Subset the main anndata object
 		sample_adata = adata[adata.obs[group_key] == sample].copy()
-		
+
 		if cnv_key in sample_adata.obsm:
 			nested_cnv = sample_adata.obsm[cnv_key]
 			if isinstance(nested_cnv, pd.DataFrame):
@@ -1248,7 +1240,7 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 			else:
 				sample_adata.obsm[cnv_key] = nested_cnv[sample_adata.obs_names].copy()
 		else:
-			raise KeyError(f"'{cnv_key}' not found in adata.obsm for sample '{sample}'.")
+			raise KeyError(f'"{cnv_key}" not found in adata.obsm for sample "{sample}".')
 
 		# Extract matrix & chromosome metadata
 		cnv_adata = sample_adata.obsm[cnv_key]
@@ -1266,24 +1258,24 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 			score_vals_all = sample_adata.obs[continuous_var].values.astype(float)
 			score_vmin = 0.0
 			score_vmax = max(1.0, np.nanmax(score_vals_all))
-			
+
 			score_norm = mcolors.Normalize(vmin=score_vmin, vmax=score_vmax)
-			
+
 			base_cm = plt.colormaps[score_cmap] if isinstance(score_cmap, str) else score_cmap
 			n_samples = 256
 			half_n = n_samples // 2
-			
+
 			white_part = np.tile(np.array([1.0, 1.0, 1.0, 1.0]), (half_n, 1))
 			reds_part = base_cm(np.linspace(0.0, 1.0, n_samples - half_n))
-			
-			score_cm = mcolors.ListedColormap(np.vstack((white_part, reds_part)), name="WhiteToReds")
+
+			score_cm = mcolors.ListedColormap(np.vstack((white_part, reds_part)), name='WhiteToReds')
 
 		# Group and Cluster all cells based on split_by
 		cell_groups = {}
 		if split_by and split_by in sample_adata.obs.columns:
 			raw_vals = sample_adata.obs[split_by].values
 			present_vals = [v for v in pd.unique(raw_vals) if pd.notna(v)]
-			
+
 			if split_by in ['CNV_classif', 'malignant_classif']:
 				desired_order = ['Normal', 'Malignant-high confidence', 'Malignant-like', 'Unknown']
 				unique_splits = [k for k in desired_order if k in present_vals]
@@ -1293,23 +1285,20 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 				unique_splits += [v for v in present_vals if v not in unique_splits]
 			else:
 				unique_splits = sorted(present_vals)
-			
+
 			for val in unique_splits:
 				group_mask = raw_vals == val
 				group_idx = np.where(group_mask)[0]
 				if len(group_idx) == 0:
 					continue
 				group_mat = mat[group_idx, :]
-				
+
 				if cluster_cells and len(group_idx) > 1:
 					order, _ = get_clusters(group_mat, threads=threads)
 				else:
 					order = np.arange(len(group_idx))
-					
-				cell_groups[val] = {
-					'mat': group_mat[order, :],
-					'rows': group_idx[order]
-				}
+
+				cell_groups[val] = {'mat': group_mat[order, :], 'rows': group_idx[order]}
 		else:
 			all_idx = np.arange(n_total_cells)
 			if cluster_cells and len(all_idx) > 1:
@@ -1322,7 +1311,7 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 			}
 
 		# Global Color Palette Setup
-		palettes = ["Set3", "tab20", 'Paired'] 
+		palettes = ['Set3', 'tab20', 'Paired'] 
 		all_legends_data = []
 		global_group_colors = {}
 
@@ -1330,10 +1319,10 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 			for idx, var in enumerate(color_vars):
 				if var not in sample_adata.obs.columns:
 					continue # Skip missing columns defensively
-					
+
 				unique_vals = sorted([v for v in pd.unique(sample_adata.obs[var]) if pd.notna(v)])
 				has_nan = sample_adata.obs[var].isna().any()
-				
+
 				if var in ['CNV_classif', 'malignant_classif']:
 					group_to_color = {g: mcolors.to_rgba(my_colors.get(g, '#CCCCCC')) for g in unique_vals}
 				elif var == 'knn_classif':
@@ -1341,15 +1330,15 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 				else:
 					cat_cmap = plt.colormaps[palettes[idx % len(palettes)]]
 					group_to_color = {g: cat_cmap(i % len(cat_cmap.colors)) for i, g in enumerate(unique_vals)}
-				
+
 				if has_nan:
 					group_to_color['nan'] = mcolors.to_rgba('#D3D3D3')
 					if 'nan' not in unique_vals:
 						unique_vals.append('nan')
-				
+
 				global_group_colors[var] = group_to_color
 				handles = [patches.Patch(color=group_to_color[g], label=str(g)) for g in unique_vals]
-				
+
 				display_title = legend_titles.get(var, var)
 				all_legends_data.append((handles, display_title))
 
@@ -1370,7 +1359,7 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 			height_ratios.append(len(cell_groups[val]['rows']))
 			if i < len(group_keys) - 1:
 				height_ratios.append(split_gap_height)
-				
+
 		height_ratios.append(chr_height)
 		n_rows = len(height_ratios)
 
@@ -1394,7 +1383,7 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 		)
 
 		norm = mcolors.TwoSlopeNorm(vmin=vmin, vcenter=vcenter, vmax=vmax)
-		
+
 		# Render Sub-Heatmaps for each classification split
 		curr_row = 0
 		unique_chroms = np.unique(chromosomes)
@@ -1404,10 +1393,10 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 		for i, val in enumerate(group_keys):
 			g_data = cell_groups[val]
 			n_group_cells = len(g_data['rows'])
-			
+
 			# Main CNV Heatmap
 			ax_obs = fig.add_subplot(gs[curr_row, col_heatmap])
-			im = ax_obs.imshow(g_data['mat'], aspect="auto", cmap=cmap, norm=norm, interpolation="none")
+			im = ax_obs.imshow(g_data['mat'], aspect='auto', cmap=cmap, norm=norm, interpolation='none')
 			ax_obs.set_xticks([]); ax_obs.set_yticks([])
 
 			# Categorical Left Sidebars
@@ -1415,55 +1404,55 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 				gs_obs_sbar = GridSpecFromSubplotSpec(1, len(color_vars), subplot_spec=gs[curr_row, col_left_sbar], wspace=0.15)
 				for c_idx, var in enumerate(color_vars):
 					if var not in global_group_colors: continue # Skip if skipped above
-					
+
 					ax_obs_var = fig.add_subplot(gs_obs_sbar[0, c_idx])
 					obs_c_mat = np.zeros((n_group_cells, 1, 4))
 					var_vals = sample_adata.obs[var].values[g_data['rows']]
-					
+
 					for r_idx, v in enumerate(var_vals):
 						lookup_v = 'nan' if pd.isna(v) else v
 						obs_c_mat[r_idx, 0, :] = global_group_colors[var].get(lookup_v, mcolors.to_rgba('#CCCCCC'))
-					
-					ax_obs_var.imshow(obs_c_mat, aspect="auto", interpolation="none")
+
+					ax_obs_var.imshow(obs_c_mat, aspect='auto', interpolation='none')
 					ax_obs_var.set_yticks([])
-					
+
 					if i == len(group_keys) - 1:
 						ax_obs_var.set_xticks([0])
 						display_title = legend_titles.get(var, var)
-						ax_obs_var.set_xticklabels([display_title], rotation=90, ha="center", va="top", fontsize=9)
-						ax_obs_var.tick_params(axis="x", length=0, pad=2)
+						ax_obs_var.set_xticklabels([display_title], rotation=90, ha='center', va='top', fontsize=9)
+						ax_obs_var.tick_params(axis='x', length=0, pad=2)
 					else:
 						ax_obs_var.set_xticks([])
 
 					for spine in ax_obs_var.spines.values():
-						spine.set_visible(True); spine.set_color("black"); spine.set_linewidth(1.0)
+						spine.set_visible(True); spine.set_color('black'); spine.set_linewidth(1.0)
 
 			# Continuous Right Sidebar
 			if has_continuous:
 				ax_score_sbar = fig.add_subplot(gs[curr_row, col_right_sbar])
 				group_scores = sample_adata.obs[continuous_var].values[g_data['rows']].astype(float)
-				
+
 				score_rgba = np.zeros((n_group_cells, 1, 4))
 				for r_idx, s_val in enumerate(group_scores):
 					if pd.isna(s_val):
 						score_rgba[r_idx, 0, :] = mcolors.to_rgba('#CCCCCC')
 					else:
 						score_rgba[r_idx, 0, :] = score_cm(score_norm(s_val))
-						
-				ax_score_sbar.imshow(score_rgba, aspect="auto", interpolation="none")
+
+				ax_score_sbar.imshow(score_rgba, aspect='auto', interpolation='none')
 				ax_score_sbar.set_yticks([])
 				ax_score_sbar.set_xticks([])
 
 				for spine in ax_score_sbar.spines.values():
-					spine.set_visible(True); spine.set_color("black"); spine.set_linewidth(1.0)
-			
+					spine.set_visible(True); spine.set_color('black'); spine.set_linewidth(1.0)
+
 			# Chromosome boundary lines
 			for b in range(1, len(chromosomes)):
-				if chromosomes[b].replace("chr", "")[:-1] != chromosomes[b - 1].replace("chr", "")[:-1]:
-					ax_obs.axvline(b - 0.5, color="#121212", linewidth=1.25, alpha=0.8, zorder=5)
+				if chromosomes[b].replace('chr', '')[:-1] != chromosomes[b - 1].replace('chr', '')[:-1]:
+					ax_obs.axvline(b - 0.5, color='#121212', linewidth=1.25, alpha=0.8, zorder=5)
 				else:
-					ax_obs.axvline(b - 0.5, color="#333333", linewidth=1.0, alpha=0.8, zorder=5)
-					
+					ax_obs.axvline(b - 0.5, color='#333333', linewidth=1.0, alpha=0.8, zorder=5)
+
 			curr_row += 2
 
 		# Chromosome Track at bottom
@@ -1471,46 +1460,46 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 		ax_chr = fig.add_subplot(gs[chr_row_idx, col_heatmap])
 		ax_chr.set_xlim(-0.5, len(chromosomes) - 0.5)
 		ax_chr.set_ylim(-0.5, 0.5)
-		ax_chr.axis("off")
+		ax_chr.axis('off')
 
 		for chrom in unique_chroms:
 			positions = np.where(chrom_ints == chrom_to_int[chrom])[0]
 			mid = positions[len(positions) // 2]
-			chrom_label = chrom.replace("chr", "").replace("M", "")
-			
+			chrom_label = chrom.replace('chr', '').replace('M', '')
+
 			# Check if this arm/chromosome is marked
 			is_marked = (chrom in sample_marked_arms or 
-						chrom.replace("chr", "") in sample_marked_arms or 
+						chrom.replace('chr', '') in sample_marked_arms or 
 						chrom_label in sample_marked_arms)
-			
-			font_weight = "bold" if is_marked else "normal"
-			
+
+			font_weight = 'bold' if is_marked else 'normal'
+
 			ax_chr.text(
-				mid, 0.3, chrom_label, ha="center", va="top", rotation=90, 
+				mid, 0.3, chrom_label, ha='center', va='top', rotation=90, 
 				fontsize=11, fontweight=font_weight
 			)
 
 		# Legends and Colorbars Panel
 		heatmap_span_rows = chr_row_idx
-		
+
 		gs_right = GridSpecFromSubplotSpec(
 			2, 1, 
 			subplot_spec=gs[0:heatmap_span_rows, col_right_panel], 
 			height_ratios=[1.2, 3.8],
 			hspace=0.04
 		)
-		
+
 		# Colorbars
 		if has_continuous:
 			gs_cbars_outer = GridSpecFromSubplotSpec(1, 2, subplot_spec=gs_right[0, 0], width_ratios=[1.5, 8.5])
 			gs_cbars = GridSpecFromSubplotSpec(2, 1, subplot_spec=gs_cbars_outer[0, 0], height_ratios=[1, 1], hspace=0.45)
-			
+
 			# CNV values Colorbar
 			ax_cbar1 = fig.add_subplot(gs_cbars[0, 0])
 			fig.colorbar(im, cax=ax_cbar1)
-			ax_cbar1.set_title("CNV values", fontsize=11, pad=4, loc="left")
+			ax_cbar1.set_title('CNV values', fontsize=11, pad=4, loc='left')
 			ax_cbar1.tick_params(labelsize=8)
-			ax_cbar1.yaxis.set_ticks_position("right")
+			ax_cbar1.yaxis.set_ticks_position('right')
 
 			# Continuous Score Colorbar 
 			ax_cbar2 = fig.add_subplot(gs_cbars[1, 0])
@@ -1518,42 +1507,42 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 			sm.set_array([])
 			fig.colorbar(sm, cax=ax_cbar2)
 			cbar_title = legend_titles.get(continuous_var, continuous_var)
-			ax_cbar2.set_title(cbar_title, fontsize=11, pad=4, loc="left")
+			ax_cbar2.set_title(cbar_title, fontsize=11, pad=4, loc='left')
 			ax_cbar2.tick_params(labelsize=8)
-			ax_cbar2.yaxis.set_ticks_position("right")
+			ax_cbar2.yaxis.set_ticks_position('right')
 		else:
 			gs_cbar = GridSpecFromSubplotSpec(1, 2, subplot_spec=gs_right[0, 0], width_ratios=[1.2, 8.8])
 			ax_cbar = fig.add_subplot(gs_cbar[0, 0])
 			fig.colorbar(im, cax=ax_cbar)
-			ax_cbar.set_title("CNV values", fontsize=9, pad=3, loc="left")
+			ax_cbar.set_title('CNV values', fontsize=9, pad=3, loc='left')
 			ax_cbar.tick_params(labelsize=8)
-			ax_cbar.yaxis.set_ticks_position("right")
+			ax_cbar.yaxis.set_ticks_position('right')
 
 		# Categorical Legends
 		ax_leg = fig.add_subplot(gs_right[1, 0])
-		ax_leg.axis("off")
+		ax_leg.axis('off')
 
 		leg_y = 1.0 
 		for idx, (handles, var_title) in enumerate(all_legends_data):
 			leg = ax_leg.legend(
-				handles=handles, title=var_title, loc="upper left", bbox_to_anchor=(0.0, leg_y),
+				handles=handles, title=var_title, loc='upper left', bbox_to_anchor=(0.0, leg_y),
 				ncol=1, fontsize=10, title_fontsize=11, frameon=False,
 				handlelength=1.0, handleheight=1.0, columnspacing=0.8,
 				labelspacing=0.4, borderpad=0.1, handletextpad=0.3, borderaxespad=0.0
 			)
-			
-			leg._legend_box.align = "left" 
-			
+
+			leg._legend_box.align = 'left' 
+
 			ax_leg.add_artist(leg)
 			leg_y -= (len(handles) * 0.035) + 0.06
 
-		fig.suptitle(f"Sample: {sample} | {n_total_cells} cells", fontsize=13, y=0.93)
+		fig.suptitle(f'Sample: {sample} | {n_total_cells} cells', fontsize=13, y=0.93)
 
 		if pdf:
 			pdf.savefig(fig, bbox_inches='tight', pad_inches=0.5)
 		else:
 			plt.show()
-			
+
 		plt.close(fig)
 
 	# Close PDF object after the loop finishes
@@ -1561,10 +1550,10 @@ def plot_cnv_by_sample(adata, cell_type_key='cell_type', group_key='sample', cnv
 		pdf.close()
 
 
-def plot_CNV_density(adata, sample_key, sample_name=None, show=True, figsize=(12,6)):
-	"""
+def plot_cnv_density(adata, sample_key, sample_name=None, show=True, figsize=(12,6)):
+	'''
 	Plots malignancy scores distributions per sample.
-	
+
 	Parameters
 	----------
 	adata : AnnData
@@ -1573,12 +1562,12 @@ def plot_CNV_density(adata, sample_key, sample_name=None, show=True, figsize=(12
 		Specific sample to plot. If None, plots all unique samples in `adata.obs[sample_key]`.
 	sample_key : str, default 'sample'
 		Column in `adata.obs` defining sample identifiers.
-		
+
 	Returns
 	-------
 	fig : matplotlib.figure.Figure
 		The generated figure object containing the plot layout.
-	"""
+	'''
 
 	if sample_name is not None:
 		samples = [sample_name] if isinstance(sample_name, str) else list(sample_name)
@@ -1597,7 +1586,7 @@ def plot_CNV_density(adata, sample_key, sample_name=None, show=True, figsize=(12
 		adata_sample = adata[adata.obs[sample_key] == sample]
 
 		row_sf = row_subfigs[i]
-		row_sf.suptitle(f"Sample: {sample}", fontsize=16, fontweight="bold", y=0.95, x=0.45)
+		row_sf.suptitle(f'Sample: {sample}', fontsize=16, fontweight='bold', y=0.95, x=0.45)
 
 		# Split row into two column subfigures
 		col_subfigs = row_sf.subfigures(nrows=1, ncols=2)
@@ -1612,38 +1601,36 @@ def plot_CNV_density(adata, sample_key, sample_name=None, show=True, figsize=(12
 		# --- Custom Colormap ---
 		ratio = max(0, min(1, (corr_cutoff - min_val) / (plot_max - min_val)))
 		split_idx = int(ratio * 256)
-		
+
 		colors = np.zeros((256, 4))
-		colors[:split_idx] = plt.matplotlib.colors.to_rgba("#9ED5FAFF")
+		colors[:split_idx] = plt.matplotlib.colors.to_rgba('#9ED5FAFF')
 		red_gradient = plt.cm.Reds(np.linspace(0.2, 1.0, 256 - split_idx))
 		colors[split_idx:] = red_gradient
-		custom_cmap = mcolors.LinearSegmentedColormap.from_list("BlueRed", colors)
+		custom_cmap = mcolors.LinearSegmentedColormap.from_list('BlueRed', colors)
 
-		# ==========================================
-		# PLOT 1: Correlation (Left Column)
-		# ==========================================
+		# Correlation (Left Column)
 		gs1 = sf1.add_gridspec(5, 6, wspace=0.1, hspace=0.1)
 		ax_joint1 = sf1.add_subplot(gs1[1:5, 0:4])
 		ax_marg_x1 = sf1.add_subplot(gs1[0, 0:4], sharex=ax_joint1)
 		ax_marg_y1 = sf1.add_subplot(gs1[1:5, 4], sharey=ax_joint1)
 		cax = sf1.add_subplot(gs1[2:4, 5])
 
-		sns.scatterplot(data=adata_sample.obs, x="distance_ratio", y="cos_dist", 
-						hue="corr_score", palette=custom_cmap, hue_norm=(min_val, plot_max),
+		sns.scatterplot(data=adata_sample.obs, x='distance_ratio', y='cos_dist', 
+						hue='corr_score', palette=custom_cmap, hue_norm=(min_val, plot_max),
 						s=15, linewidth=0, legend=False, ax=ax_joint1, rasterized=True)
-		sns.kdeplot(data=adata_sample.obs, x="distance_ratio", fill=True, ax=ax_marg_x1, legend=False)
-		sns.kdeplot(data=adata_sample.obs, y="cos_dist", fill=True, ax=ax_marg_y1, legend=False)
+		sns.kdeplot(data=adata_sample.obs, x='distance_ratio', fill=True, ax=ax_marg_x1, legend=False)
+		sns.kdeplot(data=adata_sample.obs, y='cos_dist', fill=True, ax=ax_marg_y1, legend=False)
 
 		ax_marg_x1.axis('off')
 		ax_marg_y1.axis('off')
 		ax_joint1.set_xlim(-0.05, 1.05)
 		ax_joint1.set_ylim(-0.05, 1.05)
 
-		ax_joint1.set_xlabel("Distance Ratio", fontsize=12)
-		ax_joint1.set_ylabel("Cosine Distance", fontsize=12)
+		ax_joint1.set_xlabel('Distance Ratio', fontsize=12)
+		ax_joint1.set_ylabel('Cosine Distance', fontsize=12)
 
-		ax_joint1.axhline(cos_cutoff, color="black", linestyle="--", linewidth=1.2, zorder=0)
-		ax_joint1.axvline(centroids_cutoff, color="black", linestyle="--", linewidth=1.2, zorder=0)
+		ax_joint1.axhline(cos_cutoff, color='black', linestyle='--', linewidth=1.2, zorder=0)
+		ax_joint1.axvline(centroids_cutoff, color='black', linestyle='--', linewidth=1.2, zorder=0)
 
 		# Custom Right Density Bar
 		scores = adata_sample.obs['corr_score'].dropna()
@@ -1658,24 +1645,22 @@ def plot_CNV_density(adata, sample_key, sample_name=None, show=True, figsize=(12
 
 		kde_max = kde.max() if kde.max() > 0 else 1.0
 
-		cax.imshow(y_grid[:, None], cmap=custom_cmap, aspect="auto", origin="lower", 
+		cax.imshow(y_grid[:, None], cmap=custom_cmap, aspect='auto', origin='lower', 
 				extent=[0, kde_max * 1.1, min_val, plot_max])
-		cax.fill_betweenx(y_grid, kde, kde_max * 1.2, color="white")
-		cax.plot(kde, y_grid, color="black", linewidth=1)
-		cax.axhline(corr_cutoff, color="black", linestyle="--", linewidth=1)
+		cax.fill_betweenx(y_grid, kde, kde_max * 1.2, color='white')
+		cax.plot(kde, y_grid, color='black', linewidth=1)
+		cax.axhline(corr_cutoff, color='black', linestyle='--', linewidth=1)
 
 		cax.set_ylim(min_val, plot_max)
 		cax.set_xlim(0, kde_max * 1.1)
-		cax.set_title("Corr. score", pad=8, fontsize=10)
+		cax.set_title('Corr. score', pad=8, fontsize=10)
 		cax.yaxis.tick_right()
-		cax.yaxis.set_label_position("right")
+		cax.yaxis.set_label_position('right')
 		cax.set_xticks([]) 
 		for spine in ['top', 'left', 'bottom']:
 			cax.spines[spine].set_visible(False)
 
-		# ==========================================
-		# PLOT 2: CNV Classification (Right Column)
-		# ==========================================
+		# CNV Classification (Right Column)
 		gs2 = sf2.add_gridspec(5, 5, wspace=0.1, hspace=0.1)
 		ax_joint2 = sf2.add_subplot(gs2[1:5, 0:4])
 		ax_marg_x2 = sf2.add_subplot(gs2[0, 0:4], sharex=ax_joint2)
@@ -1684,25 +1669,25 @@ def plot_CNV_density(adata, sample_key, sample_name=None, show=True, figsize=(12
 		# Fallback check for column name
 		classif_col = 'malignant_classif_cnv' if 'malignant_classif_cnv' in adata_sample.obs.columns else 'CNV_classif'
 
-		sns.scatterplot(data=adata_sample.obs, x="distance_ratio", y="cos_dist", 
+		sns.scatterplot(data=adata_sample.obs, x='distance_ratio', y='cos_dist', 
 						hue=classif_col, s=15, linewidth=0, ax=ax_joint2, rasterized=True)
-		sns.kdeplot(data=adata_sample.obs, x="distance_ratio", fill=True, ax=ax_marg_x2, legend=False)
-		sns.kdeplot(data=adata_sample.obs, y="cos_dist", fill=True, ax=ax_marg_y2, legend=False)
+		sns.kdeplot(data=adata_sample.obs, x='distance_ratio', fill=True, ax=ax_marg_x2, legend=False)
+		sns.kdeplot(data=adata_sample.obs, y='cos_dist', fill=True, ax=ax_marg_y2, legend=False)
 
 		ax_marg_x2.axis('off')
 		ax_marg_y2.axis('off')
 		ax_joint2.set_xlim(-0.05, 1.05)
 		ax_joint2.set_ylim(-0.05, 1.05)
 
-		ax_joint2.set_xlabel("Distance Ratio", fontsize=12)
-		ax_joint2.set_ylabel("Cosine Distance", fontsize=12)
+		ax_joint2.set_xlabel('Distance Ratio', fontsize=12)
+		ax_joint2.set_ylabel('Cosine Distance', fontsize=12)
 
-		ax_joint2.axhline(cos_cutoff, color="black", linestyle="--", linewidth=1.2, zorder=0)
-		ax_joint2.axvline(centroids_cutoff, color="black", linestyle="--", linewidth=1.2, zorder=0)
+		ax_joint2.axhline(cos_cutoff, color='black', linestyle='--', linewidth=1.2, zorder=0)
+		ax_joint2.axvline(centroids_cutoff, color='black', linestyle='--', linewidth=1.2, zorder=0)
 
 		if ax_joint2.get_legend() is not None:
-			sns.move_legend(ax_joint2, loc="upper center", bbox_to_anchor=(0.5, -0.15), 
-							ncols=3, frameon=False, title="")
+			sns.move_legend(ax_joint2, loc='upper center', bbox_to_anchor=(0.5, -0.15), 
+							ncols=3, frameon=False, title='')
 
 	if show:
 		plt.show()
@@ -1711,8 +1696,8 @@ def plot_CNV_density(adata, sample_key, sample_name=None, show=True, figsize=(12
 
 
 def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='malignant_classif', 
-				color_dict=None, figsize=(12, 6), gap_ratio=0, category_fontsize=10, 
-				column_fontsize=9, ax=None):
+				  color_dict=None, figsize=(12, 6), gap_ratio=0, category_fontsize=10, 
+				  column_fontsize=9, ax=None):
 
 		'''Plot an alluvial diagram showing malignant classification of original cell type labels.
 
@@ -1749,8 +1734,8 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 		df = adata.obs[[cell_type_key, col2, col3]].astype(str).copy()
 		counts = df.groupby([cell_type_key, col2, col3]).size().reset_index(name='value')
 		counts = counts[counts['value'] > 0]
-		
-	
+
+
 		if ax is None:
 			fig, ax = plt.subplots(figsize=figsize)
 			show_plot = True
@@ -1760,11 +1745,11 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 		box_width = 0.35 
 		total_cells = counts['value'].sum()
 		total_gap_budget = total_cells * gap_ratio
-		
+
 		nodes = {0: {}, 1: {}, 2: {}}
 		cols = [cell_type_key, col2, col3]
 		node_ranks = {0: {}, 1: {}, 2: {}}
-		
+
 		custom_order_col3 = [
 			'Malignant-high confidence', 
 			'Malignant-like', 
@@ -1777,11 +1762,11 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 			'Malignant-like', 
 			'Normal'
 		]
-		
+
 		# 3. Calculate node positions
 		for i, col in enumerate(cols):
 			col_counts = counts.groupby(col)['value'].sum()
-			
+
 			if i == 2:
 				existing = col_counts.index.tolist()
 				order = [c for c in custom_order_col3 if c in existing] + \
@@ -1794,16 +1779,16 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 
 			else:
 				order = sorted(col_counts.index, reverse=True)
-				
+
 			num_categories = len(order)
-			
+
 			if num_categories > 1:
 				col_gap = total_gap_budget / (num_categories - 1)
 				start_y = 0
 			else:
 				col_gap = 0
 				start_y = - (total_gap_budget / 2)
-				
+
 			y = start_y
 			for rank, val in enumerate(order):
 				if val in col_counts:
@@ -1831,7 +1816,7 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 			codes = [
 				MplPath.MOVETO, MplPath.CURVE4, MplPath.CURVE4, MplPath.CURVE4, 
 				MplPath.LINETO, MplPath.CURVE4, MplPath.CURVE4, MplPath.CURVE4, MplPath.CLOSEPOLY]
-				
+
 			path = MplPath(verts, codes)
 			patch = patches.PathPatch(path, facecolor=color, lw=1, edgecolor='white', alpha=0.85, zorder=1)
 			ax.add_patch(patch)
@@ -1847,29 +1832,29 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 		counts_12 = counts.sort_values(by=['rank1', 'rank2', 'rank3'])
 		for _, row in counts_12.iterrows():
 			v1, v2, v3, val = row[cell_type_key], row[col2], row[col3], row['value']
-			
+
 			y0_top = nodes[0][v1]['current_out']
 			y0_bot = y0_top - val
 			nodes[0][v1]['current_out'] = y0_bot
-			
+
 			y1_top = nodes[1][v2]['current_in']
 			y1_bot = y1_top - val
 			nodes[1][v2]['current_in'] = y1_bot
-			
+
 			draw_flow(0 + box_width/2, 1 - box_width/2, y0_top, y0_bot, y1_top, y1_bot, color_dict.get(v3, '#CCCCCC'))
 
 		counts_23 = counts.sort_values(by=['rank2', 'rank1', 'rank3'])
 		for _, row in counts_23.iterrows():
 			v1, v2, v3, val = row[cell_type_key], row[col2], row[col3], row['value']
-			
+
 			y1_top = nodes[1][v2]['current_out']
 			y1_bot = y1_top - val
 			nodes[1][v2]['current_out'] = y1_bot
-			
+
 			y2_top = nodes[2][v3]['current_in']
 			y2_bot = y2_top - val
 			nodes[2][v3]['current_in'] = y2_bot
-			
+
 			draw_flow(1 + box_width/2, 2 - box_width/2, y1_top, y1_bot, y2_top, y2_bot, color_dict.get(v3, '#CCCCCC'))
 
 		for i, col in enumerate(cols):
@@ -1879,7 +1864,7 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 					facecolor='white', edgecolor='black', lw=1, zorder=10
 				)
 				ax.add_patch(rect)
-				
+
 				ax.text(
 					i, (dims['y_top'] + dims['y_bottom'])/2, val, 
 					ha='center', va='center', 
@@ -1889,14 +1874,14 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 		max_height = total_cells + total_gap_budget
 		ax.set_xlim(-0.5, 2.5)
 		ax.set_ylim(-max_height - (total_gap_budget * 0.05), total_gap_budget * 0.05)
-		
+
 		ax.set_xticks([0, 1, 2])
 		ax.set_xticklabels([cell_type_key, col2, col3], fontsize=column_fontsize, fontweight='normal')
 		ax.set_yticks([])
-		
+
 		# Hide the tick mark lines on the x-axis completely
 		ax.tick_params(axis='x', which='both', bottom=False, top=False)
-		
+
 		for spine in ax.spines.values():
 			spine.set_visible(False)
 
@@ -1904,10 +1889,7 @@ def plot_alluvial(adata, cell_type_key='cell_type', col2='CNV_classif', col3='ma
 			patches.Patch(facecolor=color, edgecolor='none', label=label, linewidth=0.75)
 			for label, color in color_dict.items() if label in node_ranks[2]
 		]
-		ax.legend(
-			handles=legend_elements, loc='upper center', bbox_to_anchor=(0.5, -0.05),
-			ncol=4, frameon=False
-		)
+		ax.legend(handles=legend_elements, loc='upper center', bbox_to_anchor=(0.5, -0.05), ncol=4, frameon=False)
 
 		# Only execute tight_layout and show() if this function created the figure
 		if show_plot:
