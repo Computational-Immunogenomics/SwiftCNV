@@ -183,18 +183,21 @@ class SwiftCNV:
 		logger.info(f'    {_step}: Expression centered by cell')
 
 
-	def _smooth(self, by='arm', bases_window=3e7, genes_window=75):
+	def _smooth(self, by='arm', bases_window=5e7, genes_window=75, weight=True):
 		'''7. Smooth expression using a window of base pairs and/or genes
 		If both are provided, the most restrictive bound is applied
+		Smoothing is performed via weighted mean of the window
 
 		Parameters
 		----------
 		by : str ['arm', 'chr'], default 'arm'
 		    Region type to limit smoothing
-		bases_window : int or None, default 3e7
+		bases_window : int or None, default 5e7
 		    Window size in base pairs
 		genes_window : int or None, default 75
 		    Window size in genes
+		weight : bool
+		    Weight by base distance (if bases_window is not None) or gene distance
 
 		R equivalent:
 		    smooth_by_chromosome
@@ -221,12 +224,13 @@ class SwiftCNV:
 		for region in np.unique(regions):
 			region_idx = np.where(regions == region)[0]
 			n = len(region_idx)
+			idx = np.arange(n)
+			region_centers = centers[region_idx]
 			if n == 0:
 				continue
 
 			# Bases window bounds
 			if bases_window is not None:
-				region_centers = centers[region_idx]
 				left_bases = np.searchsorted(region_centers, region_centers - bases_half, side='left')
 				right_bases = np.searchsorted(region_centers, region_centers + bases_half, side='right')
 			else:
@@ -235,7 +239,6 @@ class SwiftCNV:
 
 			# Gene window bounds
 			if genes_window is not None:
-				idx = np.arange(n)
 				left_genes = np.maximum(0, idx - genes_half)
 				right_genes = np.minimum(n, idx + genes_half)
 			else:
@@ -246,11 +249,49 @@ class SwiftCNV:
 			left = np.maximum(left_bases, left_genes)
 			right = np.minimum(right_bases, right_genes)
 
-			# Mean over bounded cumulative sum
-			cumsum = np.pad(self.expr[:, region_idx], ((0, 0), (1, 0)), mode='constant').cumsum(axis=1)
-			self.expr[:, region_idx] = (cumsum[:, right] - cumsum[:, left]) / (right - left + 1)
+			if weight:
+				coord = np.asarray(region_centers if weight else idx, dtype=float)
+				coord = coord - coord[0]
 
-		bases_str = f'{bases_window / 1e6:.2f} MB' if bases_window is not None else 'no bases window'
+				if bases_window is not None:
+					coord = region_centers.astype(float)
+					coord -= coord[0]
+					inv_left = inv_right = 1.0 / bases_half if bases_half > 0 else 0.0
+				else:
+					coord = idx.astype(float)
+					coord -= coord[0]
+					inv_left = inv_right = 1.0 / genes_half if genes_half > 0 else 0.0
+
+				# Cumulative sums
+				cs = np.pad(self.expr[:, region_idx], ((0, 0), (1, 0))).cumsum(axis=1)
+				cs_coord = np.pad(coord, (1, 0)).cumsum()
+				cs_xcoord = np.pad(self.expr[:, region_idx] * coord, ((0, 0), (1, 0))).cumsum(axis=1)
+
+				# Weighted sums
+				mid = np.minimum(idx + 1, right)
+				s0 = cs[:, mid] - cs[:, left]
+				s1 = cs_xcoord[:, mid] - cs_xcoord[:, left]
+				weighted_left = s0 - (coord * s0 - s1) * inv_left
+				s0 = cs[:, right] - cs[:, mid]
+				s1 = cs_xcoord[:, right] - cs_xcoord[:, mid]
+				weighted_right = s0 - (s1 - coord * s0) * inv_right
+
+				# Sum of weights
+				k_left = mid - left
+				k_right = right - mid
+				p_left = cs_coord[mid] - cs_coord[left]
+				p_right = cs_coord[right] - cs_coord[mid]
+				weight_sum = k_left - (coord * k_left - p_left) * inv_left + k_right - (p_right - coord * k_right) * inv_right
+
+				# Weighed mean over bounded cumulative sum
+				self.expr[:, region_idx] = (weighted_left + weighted_right) / weight_sum
+
+			else:
+				# Mean over bounded cumulative sum
+				cumsum = np.pad(self.expr[:, region_idx], ((0, 0), (1, 0)), mode='constant').cumsum(axis=1)
+				self.expr[:, region_idx] = (cumsum[:, right] - cumsum[:, left]) / (right - left + 1)
+
+		bases_str = f'{bases_window / 1e6:.2f}MB' if bases_window is not None else 'no bases window'
 		genes_str = f'{genes_window} genes' if genes_window is not None else 'no genes window'
 		logger.info(f'    7: Region smoothing applied ({bases_str}, {genes_str})')
 
@@ -309,11 +350,10 @@ class SwiftCNV:
 		logger.info('    11: 2^x - 1 transform applied')
 
 
-
 	def run(self, cutoff=0.1, min_cells_per_gene=3, bound_sd_amplifier=3.0,
 			substract_reference_by_sample=False, smooth_by='arm', bases_window=None,
-			genes_window=None, denoise=True, noise_filter=0.1, sd_amplifier=1.0, noise_logistic=True,
-			final_cap=1.5, inv_log=False):
+			genes_window=None, weight_window=True, denoise=True, noise_filter=0.1,
+			sd_amplifier=1.0, noise_logistic=True, final_cap=1.5, inv_log=False):
 		'''Run the full SwiftCNV pipeline.
 
 		Parameters
@@ -381,9 +421,9 @@ class SwiftCNV:
 
 		# 7. Smooth
 		if bases_window is None and genes_window is None:
-			bases_window = 3e7
+			bases_window = 5e7
 			genes_window = max(51, round(self.expr.shape[1] / 100))
-		self._smooth(by=smooth_by, bases_window=bases_window, genes_window=genes_window)
+		self._smooth(by=smooth_by, bases_window=bases_window, genes_window=genes_window, weight=weight_window)
 
 		# 8a. Re-center each cell after smoothing
 		self._center_cells(_step='8a')

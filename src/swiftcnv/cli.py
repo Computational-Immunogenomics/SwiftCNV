@@ -58,7 +58,7 @@ def main():
 	parser.add_argument('--genes-window', action='store', dest='genes_window', type=int, default=None,
 						help='Window size for smoothing in genes (Default: 0.01 * n genes (min. 51) if <bases-window> is not defined)')
 	parser.add_argument('--bases-window', action='store', dest='bases_window', type=float, default=None,
-						help='Window size for smoothing in MB (Default: 30MB if <genes-window> is not defined)')
+						help='Window size for smoothing in MB (Default: 50MB if <genes-window> is not defined)')
 	parser.add_argument('-t', '--threads', action='store', dest='threads', type=int, default=1,
 						help='Number of threads to use in parallel processes (segment cells and clustering by samples)')
 	args = parser.parse_args()
