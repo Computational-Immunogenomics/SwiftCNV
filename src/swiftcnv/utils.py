@@ -634,7 +634,7 @@ def get_clusters(mat, groups=None, threads=1):
 		Cells x features matrix
 	groups : numpy.ndarray or None
 		Group label per cell matching mat order
-	threads: int
+	threads : int
 		Submit n parallel jobs for clustering different groups
 
 	Returns
@@ -652,7 +652,11 @@ def get_clusters(mat, groups=None, threads=1):
 		cell_order, Z, _ = _cluster_worker(mat, np.arange(mat.shape[0]))
 		return cell_order, Z
 
-	idx_list = [np.where(groups == group)[0] for group in sorted(np.unique(groups))]
+	groups = np.asarray(groups)
+	if groups.ndim == 1:
+		idx_list = [np.where(groups == group)[0] for group in sorted(np.unique(groups))]
+	else:
+		idx_list = [np.where(np.all(groups == group, axis=1))[0] for group in np.unique(groups, axis=0)]
 	threads = min(threads, len(idx_list))
 	if threads > 1:
 		results = Parallel(n_jobs=threads, prefer='threads')(
@@ -710,8 +714,8 @@ def merge_clusters(Zs, sizes, root_height=1.2):
 
 
 def plot_cnv(mat, ref_cells, regions, output_file=None, figsize=(20, 12),
-			cmap='RdBu_r', cluster_cells=True, add_dendrogram=True, group_cells=True,
-			vmin=None, vmax=None, vcenter=0, header=True, threads=1, **kwargs):
+			 cmap='RdBu_r', cluster_cells=True, add_dendrogram=True, group_cells=1,
+			 vmin=None, vmax=None, vcenter=0, header=True, threads=1, **kwargs):
 	'''Plot the SwiftCNV heatmap with chromosome/arm annotations and separate
 	reference/observation panels.
 
@@ -739,8 +743,8 @@ def plot_cnv(mat, ref_cells, regions, output_file=None, figsize=(20, 12),
 		Whether to use hierarchical clustering to order the cells.
 	add_dendrogram : bool, default False
 		Whether to add a clustering dendrogram to the left of the plot.
-	group_cells : bool, default True
-		Whether to group cells by the first array passed in ``**kwargs``.
+	group_cells : int, default 1
+		Whether to group cells by the first n arrays passed in ``**kwargs``.
 	vmin : float, optional
 		Minimum value for the colormap scale. Calculated automatically by default.
 	vmax : float, optional
@@ -754,7 +758,7 @@ def plot_cnv(mat, ref_cells, regions, output_file=None, figsize=(20, 12),
 	**kwargs : numpy.ndarray
 		Named cell metadata arrays matching the cell dimension (e.g., sample,
 		cell_type, subcluster). Each array adds a vertical color bar to the left of
-		the plot. If ``group_cells=True``, the first keyword argument stratifies
+		the plot. If ``group_cells=1``, the first keyword argument stratifies
 		the cell clustering.
 
 	Returns
@@ -778,7 +782,7 @@ def plot_cnv(mat, ref_cells, regions, output_file=None, figsize=(20, 12),
 
 	# Cluster within groups
 	kwargs = {k: np.array(v) for k, v in kwargs.items() if v is not None}
-	groups = kwargs[list(kwargs)[0]] if group_cells and kwargs else None
+	groups = np.c_[tuple(kwargs[list(kwargs)[i]] for i in range(group_cells))].astype(str) if group_cells and kwargs else None
 	if cluster_cells:
 		if n_ref:
 			if groups is None:
