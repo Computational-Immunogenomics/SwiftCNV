@@ -422,7 +422,7 @@ class SwiftCNV:
 		# 7. Smooth
 		if bases_window is None and genes_window is None:
 			bases_window = 5e7
-			genes_window = max(51, round(self.expr.shape[1] / 100))
+			genes_window = max(51, round(self.expr.shape[1] * 0.02))
 		self._smooth(by=smooth_by, bases_window=bases_window, genes_window=genes_window, weight=weight_window)
 
 		# 8a. Re-center each cell after smoothing

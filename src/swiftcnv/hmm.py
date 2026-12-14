@@ -2,11 +2,10 @@ import os
 import logging
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.stats import norm, ks_2samp
 from scipy.special import logsumexp
 from sklearn.cluster import AgglomerativeClustering, DBSCAN, HDBSCAN
 from sklearn.decomposition import PCA
-from sklearn.mixture import BayesianGaussianMixture
 from joblib import Parallel, delayed
 
 from . import utils
@@ -47,19 +46,44 @@ class CNVHMM:
 
 	def __init__(self, n_states=3, neutral_state=None, transition_prob=None,
 				 expected_segment_length=100, emission_means=None, emission_sds=None,
-				 gene_groups=None, aggregation='mean'):
+				 gene_groups=None, aggregation='mean', emission_mode=None,
+				 i3_pval=0.05, i3_use_ks=False, i3_n_rounds=100,
+				 i3_max_cells=100, i3_ks_rounds=50, i3_random_state=42):
 		if n_states not in [3, 6]:
 			raise ValueError(f'Unsupported n_states "{n_states}", must be 3 or 6')
 		self.n_states = n_states
 
-		# CHAT: Use the correct neutral-state index for each default emission scheme.
+		# Default to the observed-data i3 calibration for the 3-state model:
+		# explicit emission parameters retain the previous fixed-parameter behavior
+		if emission_mode is None:
+			emission_mode = 'fixed' if emission_means is not None or emission_sds is not None or n_states == 6 else 'i3'
+		if emission_mode not in ['fixed', 'i3']:
+			raise ValueError('emission_mode must be either "fixed" or "i3"')
+		if emission_mode == 'i3' and n_states != 3:
+			raise ValueError('i3 emission calibration is currently implemented for 3 states only')
+		self.emission_mode = emission_mode
+		self.i3_pval = float(i3_pval)
+		self.i3_use_ks = bool(i3_use_ks)
+		self.i3_n_rounds = int(i3_n_rounds)
+		self.i3_max_cells = int(i3_max_cells)
+		self.i3_ks_rounds = int(i3_ks_rounds)
+		self.i3_random_state = i3_random_state
+		if not 0 < self.i3_pval < 1:
+			raise ValueError('i3_pval must be between 0 and 1')
+		if self.i3_n_rounds < 2 or self.i3_max_cells < 2 or self.i3_ks_rounds < 2:
+			raise ValueError('i3 simulation round counts and i3_max_cells must be at least 2')
+		self.i3_emission_trend_ = None
+		self.last_emission_params = None
+		self._i3_ks_cache = {}
+
+		# Use the correct neutral-state index for each default emission scheme.
 		if neutral_state is None:
 			neutral_state = {3: 1, 6: 2}[n_states]
 		if neutral_state < 0 or neutral_state >= n_states:
 			raise ValueError('neutral_state must be a valid state index')
 		self.neutral_state = neutral_state
 
-		# CHAT: Derive transition probabilities from an interpretable expected segment length.
+		# Derive transition probabilities from an interpretable expected segment length.
 		if transition_prob is None:
 			if not np.isfinite(expected_segment_length) or expected_segment_length <= 0:
 				raise ValueError('expected_segment_length must be a positive finite value')
@@ -76,9 +100,9 @@ class CNVHMM:
 		pi /= pi.sum()
 		self.log_pi = np.log(pi)
 
-		# CHAT: Keep the established 3-state emissions and align the 6-state neutral index.
+		# Keep fixed emissions available as an explicit fallback and for i6.
 		if emission_means is None:
-			self.emission_means = self.default_means[n_states]
+			self.emission_means = self.default_means[n_states].copy()
 		else:
 			self.emission_means = np.asarray(emission_means, dtype=float)
 
@@ -89,10 +113,10 @@ class CNVHMM:
 		if self.emission_means.shape != (n_states,) or self.emission_sds.shape != (n_states,):
 			raise ValueError('emission_means and emission_sds must contain one value per state')
 		if (np.any(~np.isfinite(self.emission_means)) or np.any(~np.isfinite(self.emission_sds)) or
-				np.any(self.emission_sds <= 0)):
+				 np.any(self.emission_sds <= 0)):
 			raise ValueError('Emission means must be finite and emission standard deviations positive')
 
-		# CHAT: Support missing gene groups and validate boundaries before segmentation.
+		# Support missing gene groups and validate boundaries before segmentation.
 		if gene_groups is None:
 			self.gene_groups = None
 			self.gene_groups_bounds = None
@@ -103,33 +127,139 @@ class CNVHMM:
 			if pd.isna(self.gene_groups).any():
 				raise ValueError('gene_groups cannot contain missing values')
 			self.gene_groups_bounds = np.r_[
-				0, np.flatnonzero(self.gene_groups[1:] != self.gene_groups[:-1]) + 1,
-				len(self.gene_groups)
+				0, np.flatnonzero(self.gene_groups[1:] != self.gene_groups[:-1]) + 1, len(self.gene_groups)
 			]
 
-		# CHAT: Allow robust median aggregation as an alternative to the original mean.
 		if aggregation not in ['mean', 'median']:
-			raise ValueError("aggregation must be either 'mean' or 'median'")
+			raise ValueError('aggregation must be either "mean" or "median"')
 		self.aggregation = aggregation
 
 
-	def _log_emission(self, obs):
-		'''Return (T, n_states) log-emission probabilities.
-		'''
+	def _fit_i3_emission_trend(self, calibration_matrix, calibration_groups=None):
+		'''Estimate neutral noise and its change with group size, following inferCNV i3.'''
+		calibration_matrix = np.asarray(calibration_matrix, dtype=float)
+		if calibration_matrix.ndim != 2 or calibration_matrix.shape[0] == 0:
+			raise ValueError('calibration_matrix must be a non-empty cells x genes matrix')
+		if not np.all(np.isfinite(calibration_matrix)):
+			raise ValueError('calibration_matrix must contain only finite values')
+
+		if calibration_groups is None:
+			group_indices = [np.arange(calibration_matrix.shape[0])]
+		else:
+			calibration_groups = np.asarray(calibration_groups)
+			if calibration_groups.ndim != 1 or len(calibration_groups) != calibration_matrix.shape[0]:
+				raise ValueError('calibration_groups must have one label per calibration cell')
+			group_indices = [np.flatnonzero(calibration_groups == group)
+						 for group in np.unique(calibration_groups)]
+			group_indices = [idx for idx in group_indices if len(idx)]
+
+		mu = 0.0
+		sigma = float(np.std(calibration_matrix, ddof=1))
+		if not np.isfinite(sigma) or sigma <= 0:
+			raise ValueError('Could not estimate a positive neutral emission SD from calibration_matrix')
+
+		# Bootstrap gene/sample-specific group aggregates for cell counts 1..i3_max_cells.
+		rng = np.random.default_rng(self.i3_random_state)
+		sigma_by_n = np.empty(self.i3_max_cells, dtype=float)
+		n_genes = calibration_matrix.shape[1]
+		# Reuse randomly selected gene/sample vectors across cell-count values,
+		# avoiding repeated extraction of large columns from the calibration matrix.
+		sampled_sources = []
+		for rep in range(self.i3_n_rounds):
+			rows = group_indices[rng.integers(len(group_indices))]
+			gene = rng.integers(n_genes)
+			sampled_sources.append(calibration_matrix[rows, gene])
+		for n_cells in range(1, self.i3_max_cells + 1):
+			simulated_means = np.empty(self.i3_n_rounds, dtype=float)
+			for rep, values in enumerate(sampled_sources):
+				draw = values[rng.integers(len(values), size=n_cells)]
+				if self.aggregation == 'median':
+					simulated_means[rep] = np.median(draw)
+				else:
+					simulated_means[rep] = np.mean(draw)
+			sigma_by_n[n_cells - 1] = max(np.std(simulated_means, ddof=1), sigma * 1e-8)
+
+		# Fit the same log-log variance trend used by inferCNV for extrapolating beyond 100 cells.
+		cell_grid = np.arange(1, self.i3_max_cells + 1, dtype=float)
+		slope, intercept = np.polyfit(np.log(cell_grid), np.log(sigma_by_n), 1)
+		self.i3_emission_trend_ = {
+			'mu': mu, 'sigma': sigma, 'cell_grid': cell_grid,
+			'sigma_by_n': sigma_by_n, 'slope': slope, 'intercept': intercept
+		}
+		return self.i3_emission_trend_
+
+
+	def _i3_ks_delta(self, sigma, n_cells):
+		'''Estimate the i3 alternative mean shift using a two-sample KS test.'''
+		n_test = max(2, int(n_cells))
+		if n_test in self._i3_ks_cache:
+			return self._i3_ks_cache[n_test]
+		rng = np.random.default_rng(self.i3_random_state + n_test)
+		dev_grid = np.linspace(0.0, 6.0 * sigma, 31)
+		mean_pvalues = np.empty(len(dev_grid), dtype=float)
+		for j, dev in enumerate(dev_grid):
+			pvalues = np.empty(self.i3_ks_rounds, dtype=float)
+			for rep in range(self.i3_ks_rounds):
+				null = rng.normal(0.0, sigma, n_test)
+				alt = rng.normal(dev, sigma, n_test)
+				pvalues[rep] = ks_2samp(null, alt, alternative='two-sided').pvalue
+			mean_pvalues[j] = np.mean(pvalues)
+		# Use monotone interpolation to find the shift producing the requested KS significance.
+		mean_pvalues = np.minimum.accumulate(mean_pvalues)
+		idx = np.flatnonzero(mean_pvalues <= self.i3_pval)
+		if len(idx) == 0:
+			self._i3_ks_cache[n_test] = float(dev_grid[-1])
+			return self._i3_ks_cache[n_test]
+		upper = idx[0]
+		if upper == 0:
+			delta = float(dev_grid[0])
+		else:
+			delta = float(np.interp(
+				self.i3_pval,
+				mean_pvalues[upper - 1:upper + 1][::-1],
+				dev_grid[upper - 1:upper + 1][::-1]
+			))
+		self._i3_ks_cache[n_test] = delta
+		return delta
+
+
+	def _get_emission_params(self, n_cells, i3_trend=None):
+		'''Return the emission means/SDs appropriate for a group size.'''
+		if self.emission_mode == 'fixed':
+			return self.emission_means, self.emission_sds
+
+		trend = self.i3_emission_trend_ if i3_trend is None else i3_trend
+		if trend is None:
+			raise RuntimeError('i3 emission trend has not been fitted')
+		# Use the fitted trend for n>1 (as inferCNV does), avoiding noisy
+		# per-cell-count bootstrap estimates; retain the observed SD for n=1.
+		if n_cells <= 1:
+			sigma_n = trend['sigma']
+		else:
+			sigma_n = np.exp(trend['intercept'] + trend['slope'] * np.log(n_cells))
+		if self.i3_use_ks:
+			delta = self._i3_ks_delta(trend['sigma'], n_cells)
+		else:
+			# i3's Z option places the alternative means two tail quantiles apart.
+			delta = 2.0 * abs(norm.ppf(self.i3_pval)) * sigma_n
+		means = np.array([trend['mu'] - delta, trend['mu'], trend['mu'] + delta])
+		sds = np.full(3, sigma_n, dtype=float)
+		return means, sds
+
+
+	def _log_emission(self, obs, emission_means=None, emission_sds=None):
+		'''Return (T, n_states) log-emission probabilities.'''
 		obs = np.asarray(obs, dtype=float)
-		# CHAT: Vectorize emission evaluation and reject invalid observations early.
 		if obs.ndim != 1:
 			raise ValueError('obs must be a one-dimensional array')
 		if np.any(~np.isfinite(obs)):
 			raise ValueError('obs must contain only finite values')
-		return norm.logpdf(
-			obs[:, np.newaxis],
-			loc=self.emission_means[np.newaxis, :],
-			scale=self.emission_sds[np.newaxis, :]
-		)
+		means = self.emission_means if emission_means is None else np.asarray(emission_means, dtype=float)
+		sds = self.emission_sds if emission_sds is None else np.asarray(emission_sds, dtype=float)
+		return norm.logpdf(obs[:, np.newaxis], loc=means[np.newaxis, :], scale=sds[np.newaxis, :])
 
 
-	def viterbi(self, obs):
+	def viterbi(self, obs, emission_means=None, emission_sds=None):
 		'''Run the Viterbi algorithm to find the most likely state sequence.
 
 		Parameters
@@ -146,7 +276,7 @@ class CNVHMM:
 		obs = np.asarray(obs, dtype=float)
 		if obs.size == 0:
 			return np.empty(0, dtype=int)
-		log_e = self._log_emission(obs)
+		log_e = self._log_emission(obs, emission_means, emission_sds)
 		T = len(obs)
 		S = self.n_states
 
@@ -168,7 +298,7 @@ class CNVHMM:
 		return path
 
 
-	def forward_backward(self, obs, return_log_likelihood=False):
+	def forward_backward(self, obs, return_log_likelihood=False, emission_means=None, emission_sds=None):
 		'''Calculate posterior state probabilities using the forward-backward algorithm.
 
 		Parameters
@@ -187,18 +317,16 @@ class CNVHMM:
 		if obs.size == 0:
 			posterior = np.empty((0, self.n_states), dtype=float)
 			return (posterior, 0.0) if return_log_likelihood else posterior
-		log_e = self._log_emission(obs)
+		log_e = self._log_emission(obs, emission_means, emission_sds)
 		T = len(obs)
 		S = self.n_states
 
-		# CHAT: Add a standalone log-space forward-backward implementation for state confidence.
+		# Add a standalone log-space forward-backward implementation for state confidence.
 		forward = np.full((T, S), -np.inf)
 		backward = np.zeros((T, S), dtype=float)
 		forward[0] = self.log_pi + log_e[0]
 		for t in range(1, T):
-			forward[t] = log_e[t] + logsumexp(
-				forward[t - 1, :, np.newaxis] + self.log_trans, axis=0
-			)
+			forward[t] = log_e[t] + logsumexp(forward[t - 1, :, np.newaxis] + self.log_trans, axis=0)
 
 		log_likelihood = logsumexp(forward[-1])
 		for t in range(T - 2, -1, -1):
@@ -270,18 +398,19 @@ class CNVHMM:
 			emission_means = CNVHMM.default_means[n_states]
 		else:
 			emission_means = np.asarray(emission_means, dtype=float)
+		if emission_means.ndim == 2 and emission_means.shape[0] != n_rows:
+			raise ValueError('2D emission_means must have one row per HMM profile')
 
-		# CHAT: Split segments at chromosome-arm boundaries, even when adjacent
-		# genomic groups happen to have the same HMM state.
+		# Split segments at chromosome-arm boundaries
 		if gene_groups is None:
 			group_bounds = np.array([0, n_genes])
 		else:
 			gene_groups = np.asarray(gene_groups)
 			group_bounds = np.r_[0, np.flatnonzero(gene_groups[1:] != gene_groups[:-1]) + 1, n_genes]
 
-		# CHAT: Evaluate every segment independently within its own HMM group,
-		# preserving cell-level information instead of pooling segment means.
+		# Evaluate every segment independently within its own HMM group
 		for i in range(n_rows):
+			row_emission_means = emission_means if emission_means.ndim == 1 else emission_means[i]
 			cell_idx = i if indices is None else indices[i]
 			mat_i = np.asarray(cnv_matrix[cell_idx], dtype=float)
 			if mat_i.ndim == 1:
@@ -301,32 +430,24 @@ class CNVHMM:
 					if state == neutral_state:
 						continue
 
-					# CHAT: Determine alteration sign from the emission means,
-					# supporting both the 3-state and 6-state configurations.
-					sign = np.sign(emission_means[state] - emission_means[neutral_state])
+					sign = np.sign(row_emission_means[state] - row_emission_means[neutral_state])
 					if sign == 0:
 						continue
 
-					# CHAT: Calculate one segment score per cell, retaining the
-					# distribution across cells to measure population consistency.
 					cell_scores = np.mean(mat_i[:, start:end], axis=1)
 					if aggregation == 'median':
 						segment_score = np.median(cell_scores)
 					else:
 						segment_score = np.mean(cell_scores)
 
-					# CHAT: Measure the fraction of cells showing a sufficiently
-					# strong alteration in the expected sign.
-					cell_support = np.mean(sign * cell_scores >= sign * emission_means[state] * cell_support_threshold)
+					cell_support = np.mean(
+						sign * cell_scores >= sign * row_emission_means[state] * cell_support_threshold
+					)
 
-					# CHAT: Require sufficient amplitude and cell consistency.
-					# Short segments must provide stronger evidence to be retained.
-					amplitude_ok = min_amplitude is None or sign * segment_score >= sign * min_amplitude * emission_means[state]
+					amplitude_ok = (min_amplitude is None or
+					sign * segment_score >= sign * min_amplitude * row_emission_means[state])
 					consistency_ok = min_cell_fraction is None or cell_support >= min_cell_fraction
 					length_ok = min_segment_genes is None or length >= min_segment_genes
-
-					# CHAT: Optionally incorporate forward-backward posterior
-					# probabilities as an additional confidence requirement.
 					if posterior_probs is None:
 						state_posterior = None
 						posterior_ok = True
@@ -334,13 +455,11 @@ class CNVHMM:
 						state_posterior = np.mean(posterior_probs[i, start:end, state])
 						posterior_ok = state_posterior >= min_posterior
 
-					# CHAT: Retain long, sufficiently supported segments, or short
-					# segments with particularly strong amplitude and cell support.
 					keep = amplitude_ok and consistency_ok and length_ok and posterior_ok
 					if not keep:
 						out_states[i, start:end] = neutral_state
 
-					logger.debug(
+					logger.info(
 						f'Segment {i}:{start}-{end}, state={state}, length={length}, '
 						f'amplitude={sign * segment_score:.3f}, cell_support={cell_support:.3f}, '
 						f'state_posterior={state_posterior}, retained={keep}'
@@ -349,20 +468,38 @@ class CNVHMM:
 		return out_states
 
 
-	def fit(self, cnv_matrix, groups=None, threads=1, filter_states=True, **kwargs):
+	def fit(self, cnv_matrix, groups=None, threads=1, filter_states=True,
+			calibration_matrix=None, calibration_groups=None, **kwargs):
 		cnv_matrix = np.asarray(cnv_matrix, dtype=float)
-		# CHAT: Check gene-group length against the actual number of matrix columns.
 		if self.gene_groups is not None and cnv_matrix.shape[1] != len(self.gene_groups):
 			raise ValueError('gene_groups length must match the number of CNV matrix columns')
 
+		# Calibrate i3 emissions once from tumor residual scores; each HMM group then
+		# receives a group-size-specific mean/SD pair without mutating shared state.
+		i3_trend = None
+		if self.emission_mode == 'i3':
+			if calibration_matrix is None:
+				calibration_matrix = cnv_matrix
+			i3_trend = self._fit_i3_emission_trend(calibration_matrix, calibration_groups)
+			logger.info(
+				f'    i3 neutral calibration: center={i3_trend["mu"]:.4f}, '
+				f'sd={i3_trend["sigma"]:.4f}, p={self.i3_pval}, use_KS={self.i3_use_ks}'
+			)
+
+		self.last_emission_params = {}
+		self._i3_ks_cache = {}
 		if groups is None:  # Segment by single cell
+			emission_means, emission_sds = self._get_emission_params(1, i3_trend)
+			self.last_emission_params['cell'] = {
+				'n_cells': 1, 'means': emission_means.copy(), 'sds': emission_sds.copy()
+			}
 			if threads <= 1:
 				logger.info(f'    HMM Segmentation by cell using single thread')
-				return _segment_worker(self, cnv_matrix, self.gene_groups_bounds, False), None
+				return _segment_worker(self, cnv_matrix, self.gene_groups_bounds, False, emission_means, emission_sds), None
 			chunks = np.array_split(cnv_matrix, threads, axis=0)
 			logger.info(f'    HMM Segmentation by cell using {threads} threads')
 			results = Parallel(n_jobs=threads)(
-				delayed(_segment_worker)(self, chunk, self.gene_groups_bounds, False)
+				delayed(_segment_worker)(self, chunk, self.gene_groups_bounds, False, emission_means, emission_sds)
 				for chunk in chunks
 			)
 			return np.vstack(results), None
@@ -370,29 +507,46 @@ class CNVHMM:
 			uniq_groups = np.sort(np.unique(groups))
 			idx_list = [np.where(groups == group)[0] for group in uniq_groups]
 			threads = min(threads, len(idx_list))
+			emission_params = [self._get_emission_params(len(idx), i3_trend) for idx in idx_list]
+			for i, (mean, sd) in enumerate(emission_params):
+				logger.debug(f'Group {i} ({uniq_groups[i]}) emission params: {mean=}, {sd=}')
+			self.last_emission_params = {
+				str(group): {'n_cells': len(idx), 'means': params[0].copy(), 'sds': params[1].copy()}
+				for group, idx, params in zip(uniq_groups, idx_list, emission_params)
+			}
 			if threads <= 1:
 				logger.info(f'    HMM Segmentation using single thread for {len(idx_list)} groups')
-				results = [_segment_group_worker(self, cnv_matrix[idx, :], self.gene_groups_bounds, filter_states) for idx in idx_list]
+				results = [
+					_segment_group_worker(self, cnv_matrix[idx, :], self.gene_groups_bounds, filter_states, params[0], params[1])
+					for idx, params in zip(idx_list, emission_params)
+				]
 			else:
 				logger.info(f'    HMM Segmentation using {threads} threads for {len(idx_list)} groups')
 				results = Parallel(n_jobs=threads)(
-					delayed(_segment_group_worker)(self, cnv_matrix[idx, :], self.gene_groups_bounds, filter_states)
-					for idx in idx_list
+					delayed(_segment_group_worker)(
+						self, cnv_matrix[idx, :], self.gene_groups_bounds, filter_states, params[0], params[1]
+					)
+					for idx, params in zip(idx_list, emission_params)
 				)
 
 			if filter_states:
 				cnv_states = np.vstack([r[0] for r in results])
 				posterior_probs = np.stack([r[1] for r in results], axis=0)
-				logger.info(f'    Applying Bayesian Gaussian Mixture filter')
+				logger.info(f'    Applying posterior-based state filter')
 				indices = {i: np.where(groups == s)[0] for i, s in enumerate(uniq_groups)}
-				cnv_states = self.filter_states(cnv_states, cnv_matrix, indices,
-												posterior_probs=posterior_probs, **kwargs)
+				filter_emission_means = np.stack([params[0] for params in emission_params])
+				cnv_states = self.filter_states(
+					cnv_states, cnv_matrix, indices, posterior_probs=posterior_probs,
+					emission_means=filter_emission_means, aggregation=self.aggregation,
+					gene_groups=self.gene_groups, **kwargs
+				)
 			else:
-				cnv_states = np.vstack([r[0] for r in results])
+				cnv_states = np.vstack(results)
 			return cnv_states, uniq_groups
 
 
-def _segment_group_worker(obj, mat, bounds, return_posterior=False):
+def _segment_group_worker(obj, mat, bounds, return_posterior=False,
+						  emission_means=None, emission_sds=None):
 	'''Run Viterbi and forward-backward on an aggregated group profile.'''
 	if obj.aggregation == 'median':
 		row = np.median(mat, axis=0)
@@ -402,31 +556,41 @@ def _segment_group_worker(obj, mat, bounds, return_posterior=False):
 		states = np.empty(row.shape, dtype=int)
 		posterior = np.empty((len(row), obj.n_states), dtype=float)
 		if bounds is None:
-			return obj.viterbi(row), obj.forward_backward(row)
+			return (
+				obj.viterbi(row, emission_means, emission_sds),
+				obj.forward_backward(row, emission_means=emission_means, emission_sds=emission_sds)
+			)
 		for a, b in zip(bounds[:-1], bounds[1:]):
-			states[a:b] = obj.viterbi(row[a:b])
-			posterior[a:b] = obj.forward_backward(row[a:b])
+			states[a:b] = obj.viterbi(row[a:b], emission_means, emission_sds)
+			posterior[a:b] = obj.forward_backward(
+				row[a:b], emission_means=emission_means, emission_sds=emission_sds
+			)
 		return states, posterior
 	else:
 		states = np.empty(row.shape, dtype=int)
 		if bounds is None:
-			return obj.viterbi(row)
+			return obj.viterbi(row, emission_means, emission_sds)
 		for a, b in zip(bounds[:-1], bounds[1:]):
-			states[a:b] = obj.viterbi(row[a:b])
+			states[a:b] = obj.viterbi(row[a:b], emission_means, emission_sds)
 		return states
 
 
-def _segment_worker(obj, mat, bounds, return_posterior=False):
+def _segment_worker(obj, mat, bounds, return_posterior=False,
+				   emission_means=None, emission_sds=None):
 	'''Run Viterbi and forward-backward independently for each cell.'''
 	states = np.empty(mat.shape, dtype=int)
 	if return_posterior:
 		posterior = np.empty((mat.shape[0], mat.shape[1], obj.n_states), dtype=float)
 		for i in range(mat.shape[0]):
-			states[i], posterior[i] = _segment_group_worker(obj, mat[i:i+1, :], bounds, return_posterior)
+			states[i], posterior[i] = _segment_group_worker(
+				obj, mat[i:i+1, :], bounds, True, emission_means, emission_sds
+			)
 		return states, posterior
 	else:
 		for i in range(mat.shape[0]):
-			states[i] = _segment_group_worker(obj, mat[i:i+1, :], bounds, return_posterior)
+			states[i] = _segment_group_worker(
+				obj, mat[i:i+1, :], bounds, False, emission_means, emission_sds
+			)
 		return states
 
 
@@ -541,7 +705,10 @@ def get_subclusters(cnv_states, groups=None, gene_groups=None, cluster_threshold
 
 def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subcluster',
 			groups=None, expected_segment_length=100, cluster_threshold=0.5,
-			bgm_filter=True, aggregation='mean', min_posterior=0.9, plot=True, threads=1):
+			bgm_filter=True, aggregation='mean', min_posterior=0.9,
+			emission_mode='i3', i3_pval=0.05, i3_use_ks=False,
+			i3_n_rounds=100, i3_max_cells=100, i3_ks_rounds=100,
+			plot=True, threads=1):
 	'''Run the HMM pipeline from a CNV matrix.
 
 	Parameters
@@ -557,8 +724,8 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 	    not saved to disk.
 	hmm_by : {'subcluster', 'cell', 'sample'}, default 'subcluster'
 	    Grouping level used for HMM analysis.
-	bgm_filter : bool, default False
-	    Whether to apply Bayesian Gaussian mixture filtering.
+	bgm_filter : bool, default True
+	    Legacy parameter name; controls posterior-based segment filtering.
 	groups : numpy.ndarray, default None
 	    Groups to use for the analysis.
 	plot : bool, default True
@@ -573,6 +740,19 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 	    Expected HMM state duration in genes, used to derive transition probabilities.
 	aggregation : {'mean', 'median'}, default 'mean'
 	    Cell aggregation method for group-level HMM segmentation.
+	emission_mode : {'i3', 'fixed'}, default 'i3'
+	    Emission calibration method. i3 adapts emissions to group size.
+	i3_pval : float, default 0.05
+	    Significance level used to position i3 loss/gain emission means.
+	i3_use_ks : bool, default False
+	    Use the inferCNV/HoneyBADGER-style KS separation instead of Z separation.
+	i3_n_rounds : int, default 100
+	    Bootstrap replicates per simulated cell count for the i3 variance trend.
+	i3_max_cells : int, default 100
+	    Largest cell count used to estimate the i3 variance trend. Larger groups
+	    use log-log trend extrapolation.
+	i3_ks_rounds : int, default 100
+	    Monte Carlo replicates per shift in the optional KS calibration.
 	'''
 
 	if output_dir is not None:
@@ -593,7 +773,6 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 	### Cell stratification
 	ref_cells = cell_order['reference'].to_numpy().astype(bool)
 	arms = gene_order['chr_arm'].to_numpy()
-	# CHAT: Define this output for every hmm_by mode, including cell-level segmentation.
 	subclusters_df = None
 	sample_map = None
 	if hmm_by == 'cell':
@@ -640,10 +819,15 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 	logger.info(f'    Performing HMM segmentation...')
 	HMM = CNVHMM(
 		n_states=3, neutral_state=1, gene_groups=arms,
-		expected_segment_length=expected_segment_length, aggregation=aggregation
+		expected_segment_length=expected_segment_length, aggregation=aggregation,
+		emission_mode=emission_mode, i3_pval=i3_pval, i3_use_ks=i3_use_ks,
+		i3_n_rounds=i3_n_rounds, i3_max_cells=i3_max_cells, i3_ks_rounds=i3_ks_rounds
 	)
+	calibration_matrix = cnv_matrix[~ref_cells, :]
+	calibration_groups = None if groups is None else np.asarray(groups)[~ref_cells]
 	cnv_states, uniq_subclusters = HMM.fit(
-		cnv_matrix, groups=subclusters, threads=threads, filter_states=True,
+		cnv_matrix, groups=subclusters, threads=threads, filter_states=bgm_filter,
+		calibration_matrix=calibration_matrix, calibration_groups=calibration_groups,
 		min_posterior=min_posterior, n_states=3, neutral_state=1
 	)
 
