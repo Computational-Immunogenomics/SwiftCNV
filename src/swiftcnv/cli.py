@@ -49,8 +49,8 @@ def main():
 						help='Perform HMM segmentation of CNV states')
 	parser.add_argument('--hmm-by', action='store', dest='hmm_by', default='subcluster',
 						choices=['subcluster', 'sample', 'cell'], help='Stratification for HMM segmentation')
-	parser.add_argument('--n-clusters', action='store', dest='n_clusters', type=int, default=3,
-						help='Number of clusters for performing HMM segmentation analysis')
+	parser.add_argument('--cluster-threshold', action='store', dest='n_clusters', type=int, default=3,
+						help='Clustering threshold when HMM is performed by subcluster')
 	parser.add_argument('--min-cells-per-gene', action='store', dest='min_cells_per_gene', type=int, default=3,
 						help='Remove genes expressed in less cells than this value')
 	parser.add_argument('--cutoff', action='store', dest='cutoff', type=float, default=0.1,

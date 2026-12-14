@@ -1,5 +1,5 @@
 from .core import SwiftCNV, run_from_adata
-from .hmm import CNVHMM, get_subclusters, filter_states_with_bgm, run_hmm
+from .hmm import CNVHMM, get_subclusters, run_hmm
 from .utils import create_cell_annotation, get_cell_order, get_gene_order, read_gtf, load_chr_arms, sort_chrom_arms
 from .utils import add_mat_to_adata, load_output, summarise_by_obs, summarise_by_var
 from .utils import cnv_score, get_genes_chr_arm, get_cancer_type_correlation
@@ -11,7 +11,6 @@ __all__ = [
 	'run_from_adata',
 	'CNVHMM',
 	'get_subclusters',
-	'filter_states_with_bgm',
 	'run_hmm',
 	'create_cell_annotation',
 	'get_cell_order',

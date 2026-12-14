@@ -470,7 +470,8 @@ class SwiftCNV:
 def run_from_adata(adata, gtf_file, output_dir=None, cells_file=None, reference_col='reference',
 				   reference_vals=None, read_X=False, sample_col=None, arms_file=None,
 				   exclude_immune=False, sex_chr=False, plot=False, run_hmm=False,
-				   hmm_by='subcluster', n_clusters=3, threads=1, **kwargs):
+				   hmm_by='subcluster', cluster_threshold=0.5, min_posterior=0.9,
+				   threads=1, **kwargs):
 	'''Helper function for running the SwiftCNV pipeline from an AnnData object or file.
 
 	Parameters
@@ -508,8 +509,10 @@ def run_from_adata(adata, gtf_file, output_dir=None, cells_file=None, reference_
 	hmm_by : {'subcluster', 'sample', 'cell'}, default 'subcluster'
 	    Level at which to stratify HMM segmentation: by subclusters within each sample,
 	    by whole samples, or by individual cells.
-	n_clusters : int, default 3
-	    Number of clusters to use when ``hmm_by='subcluster'``.
+	cluster_threshold : float, default 0.5.
+	    Clustering threshold to use when ``hmm_by='subcluster'``.
+	min_posterior : float, default 0.9.
+	    Minimum posterior probability of the HMM model to assign a non-neutral state.
 	threads : int, default 1
 	    Number of threads for multithreaded processing.
 	**kwargs
@@ -629,7 +632,8 @@ def run_from_adata(adata, gtf_file, output_dir=None, cells_file=None, reference_
 		hmm_dir = None if output_dir is None else os.path.join(output_dir, 'hmm')
 		cnv_states, subclusters_df = hmm.run_hmm(
 			obj, output_dir=hmm_dir, groups=sample_ids, hmm_by=hmm_by,
-			n_clusters=n_clusters, plot=plot, threads=threads,
+			cluster_threshold=cluster_threshold, min_posterior=min_posterior,
+			plot=plot, threads=threads,
 		)
 
 
@@ -639,7 +643,8 @@ def run_from_adata(adata, gtf_file, output_dir=None, cells_file=None, reference_
 		logger.info(f'[{step}/{n_steps}] Plotting heatmap...')
 		heatmap_filename = os.path.join(output_dir, 'cnv_scores.png')
 		subcl = subclusters_df['subcluster_number'] if run_hmm and hmm_by == 'subcluster' else None
-		obj.plot(output_file=heatmap_filename, threads=threads, Sample=sample_ids, Subcluster=subcl)
+		group_cells = 1 if subcl is None else 2
+		obj.plot(output_file=heatmap_filename, group_cells=group_cells, threads=threads, Sample=sample_ids, Subcluster=subcl)
 		logger.info(f'    Heatmap saved to {heatmap_filename}')
 		if sample_ids is not None:
 			pdf_filename = os.path.join(output_dir, 'cnv_scores_by_sample.pdf')
