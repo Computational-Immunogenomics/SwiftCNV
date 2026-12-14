@@ -32,10 +32,28 @@ class CNVHMM:
 	    Index of the neutral state. Defaults to 1 for 3 states and 2 for 6.
 	transition_prob : float or None
 	    Probability of transitioning to each *other* state at each step.
-	expected_segment_length : float
-	    Expected state duration, in genes, used when transition_prob is None.
-	aggregation : {'mean', 'median'}
+	expected_segment_length : float, default 100
+	    Expected HMM state duration in genes, used to derive transition probabilities.
+	aggregation : {'mean', 'median'}, default 'mean'
 	    Cell aggregation method for group-level HMM segmentation.
+	emission_mode : {'global', 'sample', 'shrinkage', 'fixed'}, default 'global'
+	    i3-style emission calibration pooled globally, per patient, or shrunk
+	    toward the global calibration; fixed retains explicit default emissions ([-0.15, 0, 0.15]).
+	i3_pval : float, default 0.05
+	    Significance level used to position i3 loss/gain emission means.
+	i3_use_ks : bool, default False
+	    Use the inferCNV/HoneyBADGER-style KS separation instead of Z separation.
+	i3_n_rounds : int, default 100
+	    Gene sources and bootstrap replicates for median-aggregation calibration.
+	i3_max_cells : int, default 100
+	    Largest cell count used to estimate the i3 variance trend. Larger groups
+	    use log-log trend extrapolation.
+	i3_ks_rounds : int, default 100
+	    Monte Carlo replicates per shift in the optional KS calibration.
+	i3_random_state : int, default 42
+	    Random seed for emission parameter calibration.
+	i3_shrinkage_strength : float, default 500
+	    Number of calibration cells controlling the patient-to-global shrinkage.
 	'''
 
 	default_means = {
@@ -46,16 +64,13 @@ class CNVHMM:
 
 	def __init__(self, n_states=3, neutral_state=None, transition_prob=None,
 				 expected_segment_length=250, emission_means=None, emission_sds=None,
-				 gene_groups=None, aggregation='mean', emission_mode=None,
-				 i3_pval=0.05, i3_use_ks=False, i3_n_rounds=100,
-				 i3_max_cells=100, i3_ks_rounds=50, i3_random_state=42,
-				 i3_shrinkage_strength=500):
+				 gene_groups=None, aggregation='median', emission_mode='global',
+				 i3_pval=0.05, i3_use_ks=False, i3_n_rounds=100, i3_max_cells=100,
+				 i3_ks_rounds=50, i3_random_state=42, i3_shrinkage_strength=500):
 		if n_states not in [3, 6]:
 			raise ValueError(f'Unsupported n_states "{n_states}", must be 3 or 6')
 		self.n_states = n_states
 
-		if emission_mode is None:
-			emission_mode = 'fixed' if emission_means is not None or emission_sds is not None or n_states == 6 else 'shrinkage'
 		if emission_mode == 'i3':
 			emission_mode = 'global'
 		if emission_mode not in ['fixed', 'global', 'sample', 'shrinkage']:
@@ -356,7 +371,7 @@ class CNVHMM:
 
 
 	@staticmethod
-	def filter_states(cnv_states, cnv_matrix, indices=None, n_states=3, neutral_state=1, aggregation='mean',
+	def filter_states(cnv_states, cnv_matrix, indices=None, n_states=3, neutral_state=1, aggregation='median',
 					  gene_groups=None, min_amplitude=None, min_segment_genes=None, cell_support_threshold=0.5,
 					  min_cell_fraction=None, posterior_probs=None, min_posterior=0.95, emission_means=None):
 		'''Filter weak HMM segments using amplitude, length, cell consistency
@@ -459,7 +474,7 @@ class CNVHMM:
 					out_states[i, start:end] = neutral_state
 
 				logger.debug(
-					f'Segment {i}:{start}-{end}, state={state}, length={length}, '
+					f'    Segment {i}:{start}-{end}, state={state}, length={length}, '
 					f'amplitude={sign * segment_score:.3f}, cell_support={cell_support:.3f}, '
 					f'state_posterior={state_posterior}, retained={keep}'
 				)
@@ -469,7 +484,7 @@ class CNVHMM:
 
 	def fit(self, cnv_matrix, groups=None, threads=1, filter_states=True,
 			calibration_matrix=None, calibration_groups=None,
-			cell_sample_groups=None, **kwargs):
+			cell_sample_groups=None, **filter_kwargs):
 		cnv_matrix = np.asarray(cnv_matrix, dtype=float)
 		if self.gene_groups is not None and cnv_matrix.shape[1] != len(self.gene_groups):
 			raise ValueError('gene_groups length must match the number of CNV matrix columns')
@@ -577,7 +592,7 @@ class CNVHMM:
 					params = (self.emission_means, self.emission_sds)
 				else:
 					params = self._get_emission_params(len(idx), trend_for_indices(idx))
-					logger.debug(f'Group {group} emission params: mean={params[0]}, sd={params[1]}')
+					logger.debug(f'    Group {group} emission params: mean={params[0]}, sd={params[1]}')
 				emission_params.append(params)
 				trend = trend_for_indices(idx)
 				self.last_emission_params[str(group)] = {
@@ -605,9 +620,9 @@ class CNVHMM:
 				indices = {i: np.where(groups == group)[0] for i, group in enumerate(uniq_groups)}
 				filter_emission_means = np.stack([params[0] for params in emission_params])
 				cnv_states = self.filter_states(
-					cnv_states, cnv_matrix, indices, posterior_probs=posterior_probs,
+					cnv_states, cnv_matrix, indices, n_states=self.n_states, neutral_state=self.neutral_state,
 					emission_means=filter_emission_means, aggregation=self.aggregation,
-					gene_groups=self.gene_groups, **kwargs
+					gene_groups=self.gene_groups, posterior_probs=posterior_probs, **filter_kwargs
 				)
 			else:
 				cnv_states = np.vstack(results)
@@ -740,12 +755,8 @@ def get_subclusters(cnv_states, groups=None, gene_groups=None, cluster_threshold
 	    Subcluster labels, with clustering performed independently per group.
 	'''
 
-	kwargs = {
-		'cluster_threshold': cluster_threshold,
-		'gene_groups': gene_groups,
-		'window_size': window_size,
-		'n_components': n_components
-	}
+	kwargs = {'cluster_threshold': cluster_threshold, 'gene_groups': gene_groups,
+			  'window_size': window_size, 'n_components': n_components}
 
 	if groups is None:
 		logger.info(f'    Agglomerative clustering using single group')
@@ -770,17 +781,13 @@ def get_subclusters(cnv_states, groups=None, gene_groups=None, cluster_threshold
 
 ### Run Helper
 
-def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subcluster',
-			groups=None, expected_segment_length=100, cluster_threshold=0.5,
-			bgm_filter=True, aggregation='median', min_posterior=0.9,
-			emission_mode='global', i3_pval=0.05, i3_use_ks=False,
-			i3_n_rounds=100, i3_max_cells=100, i3_ks_rounds=100, i3_shrinkage_strength=500,
-			plot=True, threads=1):
+def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, by='subcluster',
+			groups=None, cluster_threshold=0.5, plot=True, threads=1, **kwargs):
 	'''Run the HMM pipeline from a CNV matrix.
 
 	Parameters
 	----------
-	x : :class:`MyObj` or numpy.ndarray
+	x : :class:`SwiftCNV` or numpy.ndarray
 	    Input CNV object or matrix.
 	cell_order : numpy.ndarray, default None
 	    Order of cells to use for the analysis.
@@ -789,10 +796,8 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 	output_dir : str or pathlib.Path or None, default None
 	    Directory in which to save output files. If ``None``, outputs are
 	    not saved to disk.
-	hmm_by : {'subcluster', 'cell', 'sample'}, default 'subcluster'
+	by : {'subcluster', 'cell', 'sample'}, default 'subcluster'
 	    Grouping level used for HMM analysis.
-	bgm_filter : bool, default True
-	    Legacy parameter name; controls posterior-based segment filtering.
 	groups : numpy.ndarray, default None
 	    Groups to use for the analysis.
 	plot : bool, default True
@@ -801,28 +806,17 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 	    Number of threads for multithreaded processing.
 	cluster_threshold : float, default 0.5
 	    Distance threshold passed to the selected clustering algorithm.
-	min_posterior : float, default 0.9
-	    Minimum posterior probability of the HMM model to assign a non-neutral state.
-	expected_segment_length : float, default 100
-	    Expected HMM state duration in genes, used to derive transition probabilities.
-	aggregation : {'mean', 'median'}, default 'mean'
-	    Cell aggregation method for group-level HMM segmentation.
-	emission_mode : {'global', 'sample', 'shrinkage', 'fixed'}, default 'global'
-	    i3-style emission calibration pooled globally, per patient, or shrunk
-	    toward the global calibration; fixed retains explicit default emissions ([-0.15, 0, 0.15]).
-	i3_shrinkage_strength : float, default 500
-	    Number of calibration cells controlling the patient-to-global shrinkage.
-	i3_pval : float, default 0.05
-	    Significance level used to position i3 loss/gain emission means.
-	i3_use_ks : bool, default False
-	    Use the inferCNV/HoneyBADGER-style KS separation instead of Z separation.
-	i3_n_rounds : int, default 100
-	    Gene sources and bootstrap replicates for median-aggregation calibration.
-	i3_max_cells : int, default 100
-	    Largest cell count used to estimate the i3 variance trend. Larger groups
-	    use log-log trend extrapolation.
-	i3_ks_rounds : int, default 100
-	    Monte Carlo replicates per shift in the optional KS calibration.
+	**kwargs
+	    Additional keyword arguments passed to :class:`~swiftcnv.CNVHMM`:
+	        n_states=3, neutral_state=None, transition_prob=None,
+	        expected_segment_length=250, emission_means=None, emission_sds=None,
+	        gene_groups=None, aggregation='median', emission_mode='global',
+	        i3_pval=0.05, i3_use_ks=False, i3_n_rounds=100, i3_max_cells=100,
+	        i3_ks_rounds=50, i3_random_state=42, i3_shrinkage_strength=500
+	    Keys starting by ``'filter_'`` will be trimmed and passed to :meth:`~swiftcnv.CNVHMM.fit`,
+	    that will again pass them to :meth:`~swiftcnv.CNVHMM.filter_states`:
+	        min_amplitude=None, min_segment_genes=None, cell_support_threshold=0.5,
+	        min_cell_fraction=None, min_posterior=0.95.
 	'''
 
 	if output_dir is not None:
@@ -830,7 +824,7 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 
 	if cell_order is None or gene_order is None:
 		if cell_order is None and gene_order is None and \
-		   hasattr(x, 'cell_order') and hasattr(x, 'gene_order'):
+		hasattr(x, 'cell_order') and hasattr(x, 'gene_order'):
 			cell_order = x.cell_order
 			gene_order = x.gene_order
 			cnv_matrix = x.expr
@@ -845,12 +839,12 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 	arms = gene_order['chr_arm'].to_numpy()
 	subclusters_df = None
 	sample_map = None
-	if hmm_by == 'cell':
+	if by == 'cell':
 		logger.info(f'    HMM segmentation by single cell')
 		subclusters = None
 	else:
 		subclusters = np.empty(len(ref_cells), dtype=object)
-		if hmm_by == 'subcluster':
+		if by == 'subcluster':
 			logger.info(f'    HMM segmentation by subclusters')
 			if groups is None:
 				subclusters[ref_cells] = 'ref'
@@ -864,7 +858,7 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 					cluster_threshold=cluster_threshold, threads=threads
 				)
 				subclusters[~ref_cells] = np.array([f'{g}_{r}' for g, r in zip(groups[~ref_cells], obs_res)], dtype=object)
-		elif hmm_by == 'sample':
+		elif by == 'sample':
 			logger.info(f'    HMM segmentation by sample')
 			if groups is None:
 				subclusters[ref_cells] = 'ref'
@@ -873,7 +867,7 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 				subclusters[ref_cells] = np.array([f'{g}_ref' for g in groups[ref_cells]], dtype=object)
 				subclusters[~ref_cells] = np.array([f'{g}_0' for g in groups[~ref_cells]], dtype=object)
 		else:
-			raise ValueError(f'Unrecogized HMM mode "{hmm_by}", hmm_by must be ["cell", "subcluster", "sample"]')
+			raise ValueError(f'Unrecogized HMM mode "{by}", by must be ["cell", "subcluster", "sample"]')
 
 		if groups is None:
 			subclusters_df = pd.DataFrame({'cell_name': cell_order['cell_name'], 'subcluster': subclusters})
@@ -882,27 +876,22 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 			subclusters_df['subcluster_number'] = [c.removeprefix(f'{s}_') for c, s in zip(subclusters_df['subcluster'], subclusters_df['sample'])]
 			sample_map = subclusters_df[['sample', 'subcluster']].drop_duplicates().set_index('subcluster')['sample'].to_dict()
 
-		if hmm_by == 'subcluster' and output_dir is not None:
+		if by == 'subcluster' and output_dir is not None:
 			subclusters_df.to_csv(os.path.join(output_dir, 'tumor_subclusters.tsv.gz'), index=False, sep='\t')
 
 	### Cell segmentation
 	logger.info(f'    Performing HMM segmentation...')
-	HMM = CNVHMM(
-		n_states=3, neutral_state=1, gene_groups=arms,
-		expected_segment_length=expected_segment_length, aggregation=aggregation,
-		emission_mode=emission_mode, i3_pval=i3_pval, i3_use_ks=i3_use_ks,
-		i3_n_rounds=i3_n_rounds, i3_max_cells=i3_max_cells,
-		i3_ks_rounds=i3_ks_rounds, i3_shrinkage_strength=i3_shrinkage_strength
-	)
+	filter_kwargs = {k.removeprefix('filter_'): kwargs.pop(k) for k in list(kwargs) if k.startswith('filter_')}
+	HMM = CNVHMM(gene_groups=arms, **kwargs)
 	calibration_matrix = cnv_matrix[~ref_cells, :]
 	calibration_groups = None if groups is None else np.asarray(groups)[~ref_cells]
 	cnv_states, uniq_subclusters = HMM.fit(
-		cnv_matrix, groups=subclusters, threads=threads, filter_states=bgm_filter,
+		cnv_matrix, groups=subclusters, threads=threads,
 		calibration_matrix=calibration_matrix, calibration_groups=calibration_groups,
-		cell_sample_groups=groups, min_posterior=min_posterior, n_states=3, neutral_state=1
+		cell_sample_groups=groups, **filter_kwargs
 	)
 
-	idx = cell_order['cell_name'].to_numpy() if hmm_by == 'cell' else uniq_subclusters
+	idx = cell_order['cell_name'].to_numpy() if by == 'cell' else uniq_subclusters
 	cnv_states_df = pd.DataFrame(cnv_states, index=idx, columns=gene_order['gene'])
 
 	if output_dir is not None:
@@ -912,11 +901,11 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, hmm_by='subclu
 		if plot:
 			states_filename = os.path.join(output_dir, 'cnv_states.png')
 			logger.info(f'    CNV states plotting...')
-			cluster_cells = 2 if hmm_by == 'cell' else False
-			ref_rows = ref_cells if hmm_by == 'cell' else np.array([i.endswith('ref') for i in idx])
-			sample_rows = groups if hmm_by == 'cell' or groups is None else [sample_map.get(s) for s in idx]
-			subclusters_rows = idx if hmm_by == 'subcluster' else None
-			if hmm_by == 'subcluster' and groups is not None:
+			cluster_cells = 2 if by == 'cell' else False
+			ref_rows = ref_cells if by == 'cell' else np.array([i.endswith('ref') for i in idx])
+			sample_rows = groups if by == 'cell' or groups is None else [sample_map.get(s) for s in idx]
+			subclusters_rows = idx if by == 'subcluster' else None
+			if by == 'subcluster' and groups is not None:
 				subclusters_rows = [c[len(s) + 1:] if c.startswith(s + '_') else c for c, s in zip(subclusters_rows, sample_rows)]
 			utils.plot_cnv(cnv_states, ref_cells=ref_rows, regions=arms, vmin=0, vmax=2, vcenter=1, cmap='bwr',
 						   output_file=states_filename, cluster_cells=cluster_cells, add_dendrogram=False,

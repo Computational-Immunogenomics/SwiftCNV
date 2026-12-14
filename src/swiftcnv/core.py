@@ -396,7 +396,7 @@ class SwiftCNV:
 		    CNV matrix stored in ``self.expr``.
 		'''
 
-		logger.info('=== Starting SwiftCNV pipeline ===')
+		logger.info('    Starting SwiftCNV pipeline')
 
 		# 1. Filter genes & order by chromosome
 		self._filter_and_sort_genes(min_cells_per_gene)
@@ -442,7 +442,7 @@ class SwiftCNV:
 		if inv_log:
 			self._inverse_log_transform()
 
-		logger.info(f'=== SwiftCNV pipeline complete ===')
+		logger.info(f'    SwiftCNV pipeline complete')
 
 		return self.expr
 
@@ -470,8 +470,7 @@ class SwiftCNV:
 def run_from_adata(adata, gtf_file, output_dir=None, cells_file=None, reference_col='reference',
 				   reference_vals=None, read_X=False, sample_col=None, arms_file=None,
 				   exclude_immune=False, sex_chr=False, plot=False, run_hmm=False,
-				   hmm_by='subcluster', cluster_threshold=0.5, min_posterior=0.9,
-				   threads=1, **kwargs):
+				   hmm_by='subcluster', threads=1, **kwargs):
 	'''Helper function for running the SwiftCNV pipeline from an AnnData object or file.
 
 	Parameters
@@ -509,14 +508,11 @@ def run_from_adata(adata, gtf_file, output_dir=None, cells_file=None, reference_
 	hmm_by : {'subcluster', 'sample', 'cell'}, default 'subcluster'
 	    Level at which to stratify HMM segmentation: by subclusters within each sample,
 	    by whole samples, or by individual cells.
-	cluster_threshold : float, default 0.5.
-	    Clustering threshold to use when ``hmm_by='subcluster'``.
-	min_posterior : float, default 0.9.
-	    Minimum posterior probability of the HMM model to assign a non-neutral state.
 	threads : int, default 1
 	    Number of threads for multithreaded processing.
 	**kwargs
-	    Additional keyword arguments passed to :meth:`~swiftcnv.Swiftcnv.run`.
+	    Additional keyword arguments passed to :meth:`~swiftcnv.SwiftCNV.run`.
+		Keys starting by ``'hmm_'`` will be trimmed and passed to :meth:`~swiftcnv.run_hmm`.
 
 	Returns
 	-------
@@ -614,6 +610,7 @@ def run_from_adata(adata, gtf_file, output_dir=None, cells_file=None, reference_
 	logger.info(f'    SwiftCNV object created: {obj.expr.shape[0]} cells x {obj.expr.shape[1]} genes'
 				f' ({len(obj._ref_cells)} reference + {len(obj._obs_cells)} observation cells)')
 
+	hmm_kwargs = {k.removeprefix('hmm_'): kwargs.pop(k) for k in list(kwargs) if k.startswith('hmm_')}
 	cnv_matrix = obj.run(**kwargs)
 
 	# Save CNV matrix and indices
@@ -631,9 +628,8 @@ def run_from_adata(adata, gtf_file, output_dir=None, cells_file=None, reference_
 		logger.info(f'[{step}/{n_steps}] HMM segmentation...')
 		hmm_dir = None if output_dir is None else os.path.join(output_dir, 'hmm')
 		cnv_states, subclusters_df = hmm.run_hmm(
-			obj, output_dir=hmm_dir, groups=sample_ids, hmm_by=hmm_by,
-			cluster_threshold=cluster_threshold, min_posterior=min_posterior,
-			plot=plot, threads=threads,
+			obj, output_dir=hmm_dir, groups=sample_ids,
+			by=hmm_by, plot=plot, threads=threads, **hmm_kwargs
 		)
 
 

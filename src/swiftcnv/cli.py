@@ -43,14 +43,6 @@ def main():
 						help='Include chromosomes X and Y (excluded by default)')
 	parser.add_argument('--exclude-immune', action='store_true', dest='exclude_immune',
 						help='Exclude genes names that start with (HLA-|IGH|IGK|IGL)')
-	parser.add_argument('-p', '--plot', action='store_true', dest='plot',
-						help='Plot final heatmap and heatmaps by sample')
-	parser.add_argument('--hmm', action='store_true', dest='hmm',
-						help='Perform HMM segmentation of CNV states')
-	parser.add_argument('--hmm-by', action='store', dest='hmm_by', default='subcluster',
-						choices=['subcluster', 'sample', 'cell'], help='Stratification for HMM segmentation')
-	parser.add_argument('--cluster-threshold', action='store', dest='n_clusters', type=int, default=3,
-						help='Clustering threshold when HMM is performed by subcluster')
 	parser.add_argument('--min-cells-per-gene', action='store', dest='min_cells_per_gene', type=int, default=3,
 						help='Remove genes expressed in less cells than this value')
 	parser.add_argument('--cutoff', action='store', dest='cutoff', type=float, default=0.1,
@@ -59,6 +51,14 @@ def main():
 						help='Window size for smoothing in genes (Default: 0.02 * n genes (min. 51) if <bases-window> is not defined)')
 	parser.add_argument('--bases-window', action='store', dest='bases_window', type=float, default=None,
 						help='Window size for smoothing in MB (Default: 50MB if <genes-window> is not defined)')
+	parser.add_argument('--hmm', action='store_true', dest='hmm',
+						help='Perform HMM segmentation of CNV states')
+	parser.add_argument('--hmm-by', action='store', dest='hmm_by', default='subcluster',
+						choices=['subcluster', 'sample', 'cell'], help='Stratification for HMM segmentation')
+	parser.add_argument('--cluster-threshold', action='store', dest='cluster_threshold', type=float, default=0.5,
+						help='Clustering threshold when HMM is performed by subcluster')
+	parser.add_argument('-p', '--plot', action='store_true', dest='plot',
+						help='Plot final heatmap and heatmaps by sample')
 	parser.add_argument('-t', '--threads', action='store', dest='threads', type=int, default=1,
 						help='Number of threads to use in parallel processes (segment cells and clustering by samples)')
 	args = parser.parse_args()
@@ -83,16 +83,16 @@ def main():
 		sample_col=args.sample_col,
 		exclude_immune=args.exclude_immune,
 		sex_chr=args.sex_chr,
-		plot=args.plot,
-		run_hmm=args.hmm,
-		hmm_by=args.hmm_by,
-		n_clusters=args.n_clusters,
-		threads=args.threads,
 		min_cells_per_gene=args.min_cells_per_gene,
 		cutoff=args.cutoff,
 		substract_reference_by_sample=args.by_sample,
 		genes_window=args.genes_window,
 		bases_window=bases_window,
+		run_hmm=args.hmm,
+		hmm_by=args.hmm_by,
+		hmm_cluster_threshold=args.cluster_threshold,
+		plot=args.plot,
+		threads=args.threads,
 	)
 
 
