@@ -4,6 +4,8 @@
 .. module:: swiftcnv
    :no-index:
 
+Core class and methods to obtain CNV scores from expression matrix.
+
 .. autosummary::
    :toctree: generate
 

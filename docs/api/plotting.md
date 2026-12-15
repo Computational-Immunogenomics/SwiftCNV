@@ -4,6 +4,8 @@
 .. module:: swiftcnv
    :no-index:
 
+Plotting functions for representing SwiftCNV outputs.
+
 .. autosummary::
    :toctree: generate
 

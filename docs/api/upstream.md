@@ -4,6 +4,8 @@
 .. module:: swiftcnv
    :no-index:
 
+Helper functions for preparing SwiftCNV pipeline inputs.
+
 .. autosummary::
    :toctree: generate
 

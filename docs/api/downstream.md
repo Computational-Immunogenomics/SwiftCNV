@@ -4,6 +4,8 @@
 .. module:: swiftcnv
    :no-index:
 
+Downstream functions to analyse and process CNV scores matrices.
+
 .. autosummary::
    :toctree: generate
 

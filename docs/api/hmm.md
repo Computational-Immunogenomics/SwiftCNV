@@ -1,8 +1,11 @@
 # HMM
 
 ```{eval-rst}
-.. module:: swiftcnv
+.. currentmodule:: swiftcnv
    :no-index:
+
+The HMM-based segmentation module for identifying copy-number
+alterations and defining genomic segments.
 
 .. autosummary::
    :toctree: generate
