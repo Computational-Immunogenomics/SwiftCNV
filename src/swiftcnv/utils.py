@@ -104,20 +104,18 @@ def get_cell_order(df, counts, cell_names, column='reference', vals=None, sample
 		cell_names_df = df['cell_name'].astype(str).to_numpy(copy=True, dtype=object)
 	else:
 		cell_names_df = df.index.astype(str).to_numpy(copy=True, dtype=object)
-
 	if vals is None:
 		is_ref = df[column].to_numpy(copy=True)
 	else:
 		is_ref = df[column].isin(vals)
-
 	cell_order = pd.DataFrame({'cell_name': cell_names_df, 'reference': is_ref})
-	cell_order = cell_order.loc[cell_order['cell_name'].isin(cell_names)]
-	if len(cell_order) == 0:
-		raise ValueError(f'No cell_names from counts found in cell_order matrix')
 
 	if sample_col is not None:
 		cell_order['sample'] = df[sample_col].astype(str).to_numpy(copy=True, dtype=object)
 
+	cell_order = cell_order.loc[cell_order['cell_name'].isin(cell_names)]
+	if len(cell_order) == 0:
+		raise ValueError(f'No cell_names from counts found in cell_order matrix')
 	cell_name_to_row = {c: i for i, c in enumerate(cell_names)}
 	filt_counts = counts[[cell_name_to_row[c] for c in cell_order['cell_name']], :].copy()
 	return filt_counts, cell_order

@@ -55,7 +55,7 @@ def main():
 						help='Perform HMM segmentation of CNV states')
 	parser.add_argument('--hmm-by', action='store', dest='hmm_by', default='subcluster',
 						choices=['subcluster', 'sample', 'cell'], help='Stratification for HMM segmentation')
-	parser.add_argument('--cluster-threshold', action='store', dest='cluster_threshold', type=float, default=0.5,
+	parser.add_argument('--cluster-threshold', action='store', dest='cluster_threshold', type=float, default=1.0,
 						help='Clustering threshold when HMM is performed by subcluster')
 	parser.add_argument('-p', '--plot', action='store_true', dest='plot',
 						help='Plot final heatmap and heatmaps by sample')

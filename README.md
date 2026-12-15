@@ -61,7 +61,7 @@ SwiftCNV can be run from the command line from a h5ad file, but can also be impo
 | `--bases-window` | Window size for smoothing in MB. Default: 50MB if <genes-window> is also not defined |
 | `--hmm` | Perform HMM segmentation of CNV states |
 | `--hmm-by` | Stratification for HMM segmentation (`subcluster`, `sample` or `cell`). Default: `subcluster` |
-| `--cluster-threshold` | Clustering threshold when HMM is performed by subcluster. Default: `0.5` |
+| `--cluster-threshold` | Clustering threshold when HMM is performed by subcluster. Default: `1.0` |
 | `-p`, `--plot` | Plot CNV scores heatmap, HMM states heatmap and heatmaps by sample |
 | `-t`, `--threads` | Number of threads to use in parallel processes (HMM segmentation and clustering) |
 

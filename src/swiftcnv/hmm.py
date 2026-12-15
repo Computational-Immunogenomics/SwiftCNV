@@ -699,7 +699,7 @@ def _window_cnv_profiles(mat, gene_groups=None, window_size=30):
 	return np.column_stack(windows)
 
 
-def _cluster_features(mat, gene_groups=None, window_size=None, n_components=100):
+def _cluster_features(mat, gene_groups=None, window_size=None, n_components=20):
 	'''Create a compact genomic-window representation and normalize RMS distances.'''
 	if window_size:
 		mat = _window_cnv_profiles(mat, gene_groups=gene_groups, window_size=window_size)
@@ -712,7 +712,7 @@ def _cluster_features(mat, gene_groups=None, window_size=None, n_components=100)
 	return mat
 
 
-def _cluster_worker(mat, cluster_threshold=0.05, gene_groups=None, window_size=None, n_components=100):
+def _cluster_worker(mat, cluster_threshold=1.0, gene_groups=None, window_size=None, n_components=20):
 	'''AgglomerativeClustering on PCA-reduced genomic-window CNV profiles.'''
 	if mat.shape[0] <= 1:
 		return np.zeros(mat.shape[0], dtype=int)
@@ -724,8 +724,8 @@ def _cluster_worker(mat, cluster_threshold=0.05, gene_groups=None, window_size=N
 	return model.fit_predict(features)
 
 
-def get_subclusters(cnv_states, groups=None, gene_groups=None, cluster_threshold=0.05,
-				    window_size=30, n_components=100, threads=1):
+def get_subclusters(cnv_states, groups=None, gene_groups=None, cluster_threshold=1.0,
+				    window_size=30, n_components=20, threads=1):
 	'''Cluster cells from CNV score profiles using a distance/density criterion.
 
 	Parameters
@@ -736,11 +736,11 @@ def get_subclusters(cnv_states, groups=None, gene_groups=None, cluster_threshold
 	    Optional sample/group labels; clustering is performed independently per group.
 	gene_groups : np.ndarray, default None
 	    Genomic grouping (e.g. chromosome arms) used to preserve boundaries in windows.
-	cluster_threshold : float, default 0.05
+	cluster_threshold : float, default 1.0
 	    distance_threshold argument for AgglomerativeClustering in RMS-scaled PCA/window feature space.
 	window_size : int or None, default 30
 	    Number of adjacent genes averaged into each genomic window.
-	n_components : int, default 100
+	n_components : int, default 20
 	    Maximum number of PCA components retained after genomic windowing.
 	threads : int, default 1
 	    Threads for parallelization by groups.
@@ -778,7 +778,7 @@ def get_subclusters(cnv_states, groups=None, gene_groups=None, cluster_threshold
 ### Run Helper
 
 def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, by='subcluster',
-			groups=None, cluster_threshold=0.5, plot=True, threads=1, **kwargs):
+			groups=None, cluster_threshold=1.0, plot=True, threads=1, **kwargs):
 	'''Run the HMM pipeline from a CNV matrix.
 
 	Parameters
@@ -800,7 +800,7 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, by='subcluster
 	    Whether to generate plots.
 	threads : int, default 1
 	    Number of threads for multithreaded processing.
-	cluster_threshold : float, default 0.5
+	cluster_threshold : float, default 1.0
 	    Distance threshold passed to the selected clustering algorithm.
 	**kwargs
 	    Additional keyword arguments passed to :class:`~swiftcnv.CNVHMM`:
