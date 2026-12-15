@@ -22,12 +22,12 @@ def main():
 	parser = argparse.ArgumentParser(description='Run SwiftCNV pipeline')
 	parser.add_argument('-i', '--input', action='store', dest='h5ad_path', required=True,
 						help='Path to input h5ad object')
-	parser.add_argument('-X', '--read-X', action='store_true', dest='read_X',
-						help='Raw counts are loaded from <input>.X instead of <input>.layers["counts"]')
 	parser.add_argument('-o', '--output', action='store', dest='output_dir', required=True,
 						help='Path to output directory')
 	parser.add_argument('-a', '--gtf-path', action='store', dest='gtf_file', required=True,
 						help='Path to gtf gene annotations file for building gene order')
+	parser.add_argument('-X', '--read-X', action='store_true', dest='read_X',
+						help='Raw counts are loaded from <input>.X instead of <input>.layers["counts"]')
 	parser.add_argument('-c', '--cells', action='store', dest='cells_file', default=None,
 						help='TSV/CSV with "cell_name", <reference-col> [and optionally <sample-col>]'
 							 '. If not defined, <input>.obs will be used')
@@ -37,8 +37,6 @@ def main():
 						nargs='+', help='Value(s) of reference cells in <reference-col> column')
 	parser.add_argument('-s', '--sample-col', action='store', dest='sample_col', default=None,
 						help='Column in <cells>/<input>.obs sample IDs for stratification')
-	parser.add_argument('--by-sample', action='store_true', dest='by_sample',
-						help='Substract the mean of the reference cells for each sample instead of all together')
 	parser.add_argument('--sex-chr', action='store_true', dest='sex_chr',
 						help='Include chromosomes X and Y (excluded by default)')
 	parser.add_argument('--exclude-immune', action='store_true', dest='exclude_immune',
@@ -47,6 +45,8 @@ def main():
 						help='Remove genes expressed in less cells than this value')
 	parser.add_argument('--cutoff', action='store', dest='cutoff', type=float, default=0.1,
 						help='Remove genes whose mean normalized expression across reference cells is below cutoff')
+	parser.add_argument('--by-sample', action='store_true', dest='by_sample',
+						help='Substract the mean of the reference cells for each sample instead of all together')
 	parser.add_argument('--genes-window', action='store', dest='genes_window', type=int, default=None,
 						help='Window size for smoothing in genes (Default: 0.02 * n genes (min. 51) if <bases-window> is not defined)')
 	parser.add_argument('--bases-window', action='store', dest='bases_window', type=float, default=None,
@@ -76,10 +76,10 @@ def main():
 		adata=args.h5ad_path,
 		output_dir=args.output_dir,
 		gtf_file=args.gtf_file,
+		read_X=args.read_X,
 		cells_file=args.cells_file,
 		reference_col=args.reference_col,
 		reference_vals=args.reference_vals,
-		read_X=args.read_X,
 		sample_col=args.sample_col,
 		exclude_immune=args.exclude_immune,
 		sex_chr=args.sex_chr,

@@ -11,6 +11,7 @@ API
 
    api/upstream
    api/swiftcnv
+   api/hmm
    api/downstream
    api/plotting
    api/classifier

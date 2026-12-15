@@ -703,7 +703,7 @@ class MalignantClassifier:
 
 	def get_malignant_classif(self, groupby=None):
 		'''Classifies cells into Malignant, Malignant-like, or Normal based on
-        the different metrics using a multi-strictness threshold window.
+		the different metrics using a multi-strictness threshold window.
 		'''
 
 		if groupby is None:
@@ -1522,7 +1522,7 @@ class MalignantClassifier:
 			titles_dict = {self.cell_type_key: 'Cell type', 'knn_classif': 'KNN classif.', 'CNV_classif': 'CNV classif.', 'CNV_values': 'CNV values', 'malignant_score': 'Malignant score', 'malignant_classif': 'Malignant classif.' }
 
 			self.plot_cnv_by_sample(group_key=self.sample_key, color_by=['malignant_score', self.cell_type_key, 'CNV_classif', 'knn_classif', 'malignant_classif'], split_by='malignant_classif',
-                continuous_var='malignant_score', legend_titles=titles_dict, highlight_arms= hotspotarms_dict, outdir=self.outdir, threads=n_jobs)
+									continuous_var='malignant_score', legend_titles=titles_dict, highlight_arms= hotspotarms_dict, outdir=self.outdir, threads=n_jobs)
 
 		logger.info('>> Malignant classification successfully done!')
 

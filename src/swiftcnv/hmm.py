@@ -34,7 +34,7 @@ class CNVHMM:
 	    Probability of transitioning to each *other* state at each step.
 	expected_segment_length : float, default 100
 	    Expected HMM state duration in genes, used to derive transition probabilities.
-	aggregation : {'mean', 'median'}, default 'mean'
+	aggregation : {'mean', 'median'}, default 'median'
 	    Cell aggregation method for group-level HMM segmentation.
 	emission_mode : {'global', 'sample', 'shrinkage', 'fixed'}, default 'global'
 	    i3-style emission calibration pooled globally, per patient, or shrunk
@@ -44,10 +44,10 @@ class CNVHMM:
 	i3_use_ks : bool, default False
 	    Use the inferCNV/HoneyBADGER-style KS separation instead of Z separation.
 	i3_n_rounds : int, default 100
-	    Gene sources and bootstrap replicates for median-aggregation calibration.
+	    Gene sources and bootstrap replicates for calibration.
 	i3_max_cells : int, default 100
-	    Largest cell count used to estimate the i3 variance trend. Larger groups
-	    use log-log trend extrapolation.
+	    Largest cell count used to estimate the i3 variance trend.
+	    Larger groups use log-log trend extrapolation.
 	i3_ks_rounds : int, default 100
 	    Monte Carlo replicates per shift in the optional KS calibration.
 	i3_random_state : int, default 42
@@ -452,13 +452,8 @@ class CNVHMM:
 				else:
 					segment_score = np.mean(cell_scores)
 
-				cell_support = np.mean(
-					sign * cell_scores >= sign * row_emission_means[state] * cell_support_threshold
-				)
-				amplitude_ok = (
-					min_amplitude is None or
-					sign * segment_score >= sign * min_amplitude * row_emission_means[state]
-				)
+				cell_support = np.mean(sign * cell_scores >= sign * row_emission_means[state] * cell_support_threshold)
+				amplitude_ok = min_amplitude is None or sign * segment_score >= sign * min_amplitude * row_emission_means[state]
 				consistency_ok = min_cell_fraction is None or cell_support >= min_cell_fraction
 				length_ok = min_segment_genes is None or length >= min_segment_genes
 
@@ -468,6 +463,7 @@ class CNVHMM:
 				else:
 					state_posterior = np.mean(posterior_probs[i, start:end, state])
 					posterior_ok = state_posterior >= min_posterior
+					state_posterior = np.round(state_posterior, 3)
 
 				keep = amplitude_ok and consistency_ok and length_ok and posterior_ok
 				if not keep:
@@ -482,9 +478,9 @@ class CNVHMM:
 		return out_states
 
 
-	def fit(self, cnv_matrix, groups=None, threads=1, filter_states=True,
+	def fit(self, cnv_matrix, groups=None, filter_states=True,
 			calibration_matrix=None, calibration_groups=None,
-			cell_sample_groups=None, **filter_kwargs):
+			cell_sample_groups=None, threads=1, **filter_kwargs):
 		cnv_matrix = np.asarray(cnv_matrix, dtype=float)
 		if self.gene_groups is not None and cnv_matrix.shape[1] != len(self.gene_groups):
 			raise ValueError('gene_groups length must match the number of CNV matrix columns')
@@ -817,6 +813,7 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, by='subcluster
 	    that will again pass them to :meth:`~swiftcnv.CNVHMM.filter_states`:
 	        min_amplitude=None, min_segment_genes=None, cell_support_threshold=0.5,
 	        min_cell_fraction=None, min_posterior=0.95.
+	    For no segment filtering, set filter_min_posterior to 0.0.
 	'''
 
 	if output_dir is not None:
@@ -886,9 +883,9 @@ def run_hmm(x, cell_order=None, gene_order=None, output_dir=None, by='subcluster
 	calibration_matrix = cnv_matrix[~ref_cells, :]
 	calibration_groups = None if groups is None else np.asarray(groups)[~ref_cells]
 	cnv_states, uniq_subclusters = HMM.fit(
-		cnv_matrix, groups=subclusters, threads=threads,
-		calibration_matrix=calibration_matrix, calibration_groups=calibration_groups,
-		cell_sample_groups=groups, **filter_kwargs
+		cnv_matrix, groups=subclusters, calibration_matrix=calibration_matrix,
+		calibration_groups=calibration_groups, cell_sample_groups=groups,
+		threads=threads, **filter_kwargs
 	)
 
 	idx = cell_order['cell_name'].to_numpy() if by == 'cell' else uniq_subclusters
